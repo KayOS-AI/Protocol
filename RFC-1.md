@@ -79,7 +79,7 @@ so even a vessel without a server of its own can be public.
 
 ## Core and extensions
 
-The core is only what's above: a git repository whose top holds `identity.json` (with `owners` and `addresses`) and
+The core is only what's above: a git repository whose top holds `identity.json` (with its `name`, `owners` and `addresses`) and
 the four folders, one file per thing (the file name is its id), and a `kind` on every file. Everything else, such as new
 kinds, extra fields or extra folders, is an extension. Unknown fields are ignored and unknown kinds are shown,
 not acted on. An extension joins the core once several vessels use it the same way.

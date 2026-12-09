@@ -12,6 +12,7 @@ A vessel is created from an identity file that describes its owner(s) and where 
 
 ```json
 {
+  "name": "example.org",
   "addresses": [
     "https://example.org"
   ],

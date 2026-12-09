@@ -21,6 +21,10 @@
   vessel status [DIR] [--here]
       ON or OFF, each loop's last run, problems and drift. From an owner's machine it asks the server.
 
+  vessel upgrade [DIR]                  (from the toolkit)
+      Copy this toolkit's engine into the vessel as engine/vessel, recording its version. Push to put it live:
+      the engine on the server notices and restarts itself.
+
   vessel check [DIR]
       Check the shape: every file is JSON with a kind, every reference points at something, no secrets.
       Then say what to do next.
@@ -40,6 +44,9 @@ import time
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parent.parent
+# Which engine this is. In the toolkit it's None; each vessel's copy (engine/vessel) gets the Protocol commit it
+# was copied from, written here by `copy_engine`.
+ENGINE_FROM = None
 TEMPLATE = KIT / "template"
 PARTS = ("keys", "inputs", "loops", "outputs")
 
@@ -119,16 +126,58 @@ def identity_from_questions():
     return name, identity
 
 
+def engine_version():
+    """The toolkit's commit, e.g. `Protocol@7a365e8`, with `+changes` if it has uncommitted changes."""
+    git = lambda *a: subprocess.run(["git", "-C", str(KIT), *a], text=True, capture_output=True)
+    commit = git("rev-parse", "--short", "HEAD").stdout.strip()
+    if not commit:
+        return "unknown (the toolkit isn't in git)"
+    dirty = git("status", "--porcelain", "--", ".").stdout.strip()
+    return f"Protocol@{commit}" + ("+changes" if dirty else "")
+
+
+def copy_engine(root):
+    """Copy this tool into the vessel as engine/vessel, recording which version it is."""
+    (root / "engine").mkdir(exist_ok=True)
+    text = Path(__file__).resolve().read_text()
+    text = text.replace("\nENGINE_FROM = None\n", f"\nENGINE_FROM = {engine_version()!r}\n", 1)
+    dest = root / "engine" / "vessel"
+    dest.write_text(text)
+    dest.chmod(0o755)
+
+
+def cmd_upgrade(a):
+    """Bring a vessel's engine (engine/vessel) up to this toolkit's version. Push to put it live."""
+    if ENGINE_FROM:
+        die("this is a vessel's own engine: upgrade with the toolkit's bin/vessel")
+    root = find_root(a.dir)
+    dest = root / "engine" / "vessel"
+    before = dest.read_text() if dest.is_file() else ""
+    m = re.search(r"^ENGINE_FROM = '([^']*)'$", before, re.M)
+    old = m.group(1) if m else ("unrecorded" if before else "none")
+    copy_engine(root)
+    new = dest.read_text()
+    if new == before:
+        print(f"engine: {name_of(root)} already has this engine ({old})")
+        return
+    print(f"engine: {name_of(root)}: {old} → {engine_version()}")
+    print(f"Put it live: cd {root} && git commit -am 'Upgrade the engine' && git push")
+
+
 def cmd_new(a):
+    if ENGINE_FROM:
+        die("this is a vessel's own engine: make vessels with the toolkit's bin/vessel")
     if a.identity:
         seed = Path(a.identity).expanduser()
         if not seed.is_file():
             die(f"no identity file at {seed}")
-        name = seed.stem
         try:
             identity = json.loads(seed.read_text())
         except json.JSONDecodeError as e:
             die(f"{seed} isn't valid JSON: {e}")
+        name = identity.get("name") or seed.stem
+        if name != seed.stem:
+            die(f"{seed} says its name is `{name}`, but the file is named {seed.name}: make them match")
         identity.setdefault("addresses", [])
         identity.setdefault("owners", [])
     elif sys.stdin.isatty():
@@ -136,7 +185,8 @@ def cmd_new(a):
     else:
         die("give an identity file: vessel new <name>.json")
 
-    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", name):
+    identity = {"name": name, **{k: v for k, v in identity.items() if k != "name"}}
+    if not NAME.fullmatch(name):
         die(f"`{name}`: a vessel's name is lowercase letters, digits, '.', '_' or '-' (it becomes a folder name)")
     # The vessel's folder goes next to its identity file (or here, without one), unless --dir says otherwise.
     base = a.dir or (Path(a.identity).expanduser().parent if a.identity else Path.cwd())
@@ -155,8 +205,7 @@ def cmd_new(a):
     write_json(root / "identity.json", identity)
     # The vessel carries its own engine (this tool), in plain sight, so nothing needs installing: not in the
     # editor, and later not on the server either. It sits beside the shape, in engine/.
-    (root / "engine").mkdir()
-    shutil.copy2(Path(__file__).resolve(), root / "engine" / "vessel")
+    copy_engine(root)
     run("git", "init", "-q", "-b", "main", cwd=root)
     run("git", "add", "-A", cwd=root)
     run("git", "commit", "-q", "-m", f"A new vessel: {name}", cwd=root)
@@ -201,6 +250,17 @@ def find_root(start):
     die(f"no vessel here: no identity.json in {p} or above it")
 
 
+NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
+
+
+def name_of(root):
+    """The vessel's name: `name` in identity.json. (Older vessels without one: the folder's name.)"""
+    try:
+        return json.loads((root / "identity.json").read_text()).get("name") or root.name
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return root.name
+
+
 def strings(value):
     if isinstance(value, str):
         yield value
@@ -242,6 +302,10 @@ def check(identity, shape):
     problems, todos = [], []
     owners = identity.get("owners") or []
 
+    if not identity.get("name"):
+        problems.append("identity.json: needs a `name` (lowercase letters, digits, '.', '_' or '-')")
+    elif not NAME.fullmatch(str(identity["name"])):
+        problems.append(f"identity.json: `name` is lowercase letters, digits, '.', '_' or '-' (got {identity['name']!r})")
     if not isinstance(identity.get("addresses"), list):
         problems.append("identity.json: `addresses` must be a list")
     elif any(str(a).startswith("ssh://") for a in identity["addresses"]):
@@ -338,7 +402,7 @@ def cmd_check(a):
     problems += more
 
     owners = identity.get("owners") or []
-    print(f"{root.name}")
+    print(f"{identity.get('name') or root.name}")
     print(f"  owners     {', '.join(o.get('name', '?') for o in owners) or '—'}")
     print(f"  addresses  {', '.join(identity.get('addresses') or []) or '—'}")
     print(f"  home       {identity.get('home') or '— (runs nowhere yet)'}")
@@ -555,7 +619,7 @@ class Loop:
 
 class Engine:
     def __init__(self, root):
-        self.root, self.name = root, root.name
+        self.root, self.name = root, name_of(root)
         self.state, self.data = state_dir(self.name), data_dir(self.name)
         self.logs = self.state / "logs"
         for d in (self.state, self.data, self.logs):
@@ -596,7 +660,7 @@ class Engine:
             self.drift = ssh_drift(self.identity, keys.read_text()) if keys.is_file() else []
             self.drift_at = now
         tmp = self.state / "engine.json.tmp"
-        write_json(tmp, {"vessel": self.name, "on": on, "pid": os.getpid(), "since": now_iso(self.started),
+        write_json(tmp, {"vessel": self.name, "engine": ENGINE_FROM, "on": on, "pid": os.getpid(), "since": now_iso(self.started),
                          "heartbeat": now_iso(now), "commit": self.commit,
                          "loops": {lid: l.report() for lid, l in self.loops.items()},
                          "problems": self.problems, "drift": self.drift})
@@ -633,9 +697,10 @@ class Engine:
 
 def cmd_run(a):
     root = find_root(a.dir)
-    held = lock(root.name)
+    name = name_of(root)
+    held = lock(name)
     if not held:
-        print(f"engine: {root.name} is already ON")
+        print(f"engine: {name} is already ON")
         return
     engine = Engine(root)
     why = engine.run()
@@ -644,7 +709,7 @@ def cmd_run(a):
     if why == "restart":
         print("engine: the engine changed: restarting with the new one", flush=True)
         os.execv(sys.executable, [sys.executable, "-I", str(engine.engine_file), "run", str(root)])
-    print(f"engine: {root.name} is OFF")
+    print(f"engine: {name} is OFF")
 
 
 def keeper_line(root):
@@ -686,7 +751,7 @@ def cmd_on(a):
     else:
         print("engine: no cron here. Keep `python3 engine/vessel run` running another way "
               "(a systemd unit, launchd, a container, a terminal tab)")
-    if not is_on(root.name):
+    if not is_on(name_of(root)):
         subprocess.Popen([sys.executable, "-I", str(root / "engine" / "vessel"), "run", str(root)],
                          cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
@@ -697,23 +762,25 @@ def cmd_on(a):
 def cmd_off(a):
     root = find_root(a.dir)
     set_keeper(root, False)
-    f = state_dir(root.name) / "engine.json"
-    if is_on(root.name) and f.is_file():
+    name = name_of(root)
+    f = state_dir(name) / "engine.json"
+    if is_on(name) and f.is_file():
         os.kill(json.loads(f.read_text())["pid"], signal.SIGTERM)
         for _ in range(30):
-            if not is_on(root.name):
+            if not is_on(name):
                 break
             time.sleep(0.5)
     show_status(root)
 
 
 def show_status(root):
-    name = root.name
+    name = name_of(root)
     on = is_on(name)
     f = state_dir(name) / "engine.json"
     e = json.loads(f.read_text()) if f.is_file() else None
     if on and e:
         print(f"{name}  ● ON   since {e['since']} · shape at {e['commit'] or '?'} · last heartbeat {e['heartbeat']}")
+        print(f"  engine {e.get('engine') or 'unrecorded'}")
     elif e:
         how = "turned off" if not e.get("on") else "stopped unexpectedly"
         print(f"{name}  ○ OFF  {how} · last seen {e['heartbeat']}")
@@ -742,7 +809,7 @@ def cmd_status(a):
     root = find_root(a.dir)
     if not a.here:   # from an owner's machine: ask the machine the vessel lives on
         identity = json.loads((root / "identity.json").read_text())
-        server = server_of(identity, root.name)
+        server = server_of(identity, name_of(root))
         if server:
             host, path = server
             sys.exit(subprocess.run(["ssh", host, f"cd {path} && python3 engine/vessel status --here"]).returncode)
@@ -772,6 +839,9 @@ def main():
     st.add_argument("dir", nargs="?", default=".")
     st.add_argument("--here", action="store_true")
     st.set_defaults(fn=cmd_status)
+    up = sub.add_parser("upgrade", help="bring a vessel's engine up to this toolkit's version")
+    up.add_argument("dir", nargs="?", default=".")
+    up.set_defaults(fn=cmd_upgrade)
     a = p.parse_args()
     a.fn(a)
 

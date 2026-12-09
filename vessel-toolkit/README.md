@@ -16,6 +16,7 @@ A vessel starts from its identity file, `<name>.json`:
 
 ```json
 {
+  "name": "omar-kayos",
   "addresses": [],
   "home": "ssh://ubuntu@203.0.113.5",
   "owners": [
