@@ -1,0 +1,20 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Check vessel",
+      "detail": "Is the shape sound, and what's next? Problems go to the Problems panel.",
+      "type": "shell",
+      "command": "python3 \"${workspaceFolder}/engine/vessel\" check",
+      "group": { "kind": "build", "isDefault": true },
+      "runOptions": { "runOn": "folderOpen" },
+      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true, "showReuseMessage": false },
+      "problemMatcher": {
+        "owner": "vessel",
+        "source": "vessel",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": { "regexp": "^✗ (\\S+): (.*)$", "kind": "file", "file": 1, "message": 2 }
+      }
+    }
+  ]
+}

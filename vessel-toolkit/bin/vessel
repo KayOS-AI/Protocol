@@ -1,0 +1,780 @@
+#!/usr/bin/env -S python3 -I
+"""vessel: make and check KayOS vessels (a folder with an identity.json, kept in git).
+
+  vessel new [<name>.json] [--dir DIR]
+      Make a new vessel from its identity file: the file name is the vessel's name, and the file becomes its
+      identity.json. If it has a `home` (ssh://user@host, the folder defaulting to ~/vessel), the
+      vessel's running copy is made on that machine and pushed to (`git push vessel`), and turned on there. The SSH keys that can log in there are
+      compared with the owners' ways in (their `public-key`s): any the owners don't declare is reported as drift.
+      Without a file, it asks for what the file would hold. The vessel's folder, <name>/, is made next to the
+      identity file (or in the current folder without one), or in DIR.
+
+  vessel run [DIR]                      (the engine)
+      Run the vessel's loops until stopped: `every` on a schedule, `file-appears` and `changes` when files do,
+      `always` kept running. Picks up every change to the vessel's files (a push) within seconds. While it runs,
+      the vessel is ON. It writes ~/.local/state/vessel/<name>/engine.json and a log per loop next to it.
+
+  vessel on [DIR] / vessel off [DIR]
+      Turn the vessel on here and keep it on (a cron line restarts `run` if it stops), or turn it off.
+      `new` turns it on on its server.
+
+  vessel status [DIR] [--here]
+      ON or OFF, each loop's last run, problems and drift. From an owner's machine it asks the server.
+
+  vessel check [DIR]
+      Check the shape: every file is JSON with a kind, every reference points at something, no secrets.
+      Then say what to do next.
+"""
+import argparse
+import fcntl
+import glob
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parent.parent
+TEMPLATE = KIT / "template"
+PARTS = ("keys", "inputs", "loops", "outputs")
+
+
+def die(msg):
+    print(f"vessel: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def run(*cmd, cwd=None, capture=False):
+    r = subprocess.run(cmd, cwd=cwd, text=True, capture_output=capture)
+    if r.returncode != 0:
+        die(f"{' '.join(cmd)} failed" + (f": {r.stderr.strip()}" if capture else ""))
+    return r.stdout if capture else None
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+# --- new ---------------------------------------------------------------------------------------------------------
+
+def ask(question):
+    try:
+        return input(question).strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        sys.exit(1)
+
+
+HOME_URL = re.compile(r"ssh://([A-Za-z0-9._-]+@[A-Za-z0-9.:_-]+)(/[A-Za-z0-9._/~-]*)?")
+
+
+def server_of(identity, name):
+    """Where the vessel runs: its `home`, ssh://user@host[/path]. The folder defaults to ~/vessel (one vessel per user).
+    Returns (user@host, path) or None if it has no home (it runs nowhere, or only where you are)."""
+    m = HOME_URL.fullmatch(identity.get("home") or "")
+    if not m:
+        return None
+    path = (m.group(2) or "").rstrip("/")
+    if path in ("", "/~"):
+        return m.group(1), "~/vessel"
+    return m.group(1), path[1:] if path.startswith("/~/") else path     # /~/x → ~/x; /srv/x stays absolute
+
+
+PUBLIC_KEY = re.compile(r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp\d+|sk-ssh-ed25519@openssh\.com|"
+                        r"sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+={0,3}")
+
+
+def public_key_entry(path):
+    """An owner's way in from a .pub file: only the key type and the key, never the comment (user@machine)."""
+    parts = Path(path).expanduser().read_text().split()
+    key = " ".join(parts[:2])
+    if not PUBLIC_KEY.fullmatch(key):
+        die(f"{path} isn't an SSH public key")
+    return {"kind": "ssh-key", "public-key": key}
+
+
+def fingerprint(public_key):
+    r = subprocess.run(["ssh-keygen", "-lf", "-"], input=public_key + "\n", text=True, capture_output=True)
+    return r.stdout.split()[1] if r.returncode == 0 and r.stdout.split() else None
+
+
+def identity_from_questions():
+    """No identity file: ask for what one would hold, and build it."""
+    name = ask("Name your vessel: ")
+    owner = ask("Your name (its first owner): ")
+    contact = ask("How to contact you (an email): ")
+    host = ask("Server it runs on (user@host, or empty for this machine only): ")
+    entry = []
+    if host:
+        default = "~/.ssh/id_ed25519.pub"
+        pub = ask(f"Your SSH public key, which gets you in (Enter for {default}): ") or default
+        entry.append(public_key_entry(pub))
+    identity = {"addresses": [], **({"home": f"ssh://{host}"} if host else {}),
+                "owners": [{"name": owner, "type": "person", "contact": contact, "entry": entry}]}
+    return name, identity
+
+
+def cmd_new(a):
+    if a.identity:
+        seed = Path(a.identity).expanduser()
+        if not seed.is_file():
+            die(f"no identity file at {seed}")
+        name = seed.stem
+        try:
+            identity = json.loads(seed.read_text())
+        except json.JSONDecodeError as e:
+            die(f"{seed} isn't valid JSON: {e}")
+        identity.setdefault("addresses", [])
+        identity.setdefault("owners", [])
+    elif sys.stdin.isatty():
+        name, identity = identity_from_questions()
+    else:
+        die("give an identity file: vessel new <name>.json")
+
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", name):
+        die(f"`{name}`: a vessel's name is lowercase letters, digits, '.', '_' or '-' (it becomes a folder name)")
+    # The vessel's folder goes next to its identity file (or here, without one), unless --dir says otherwise.
+    base = a.dir or (Path(a.identity).expanduser().parent if a.identity else Path.cwd())
+    root = Path(base).expanduser().resolve() / name
+    if root.exists():
+        die(f"{root} already exists")
+    server = server_of(identity, name)
+    if server:   # fail before making anything locally
+        host, path = server
+        run("ssh", host, f"set -e; test ! -e {path}; git init -q -b main {path}; "
+                         f"git -C {path} config receive.denyCurrentBranch updateInstead")
+
+    shutil.copytree(TEMPLATE, root)
+    readme = root / "README.md"
+    readme.write_text(readme.read_text().replace("{{name}}", name))
+    write_json(root / "identity.json", identity)
+    # The vessel carries its own engine (this tool), in plain sight, so nothing needs installing: not in the
+    # editor, and later not on the server either. It sits beside the shape, in engine/.
+    (root / "engine").mkdir()
+    shutil.copy2(Path(__file__).resolve(), root / "engine" / "vessel")
+    run("git", "init", "-q", "-b", "main", cwd=root)
+    run("git", "add", "-A", cwd=root)
+    run("git", "commit", "-q", "-m", f"A new vessel: {name}", cwd=root)
+    print(f"Made {root}")
+
+    if server:
+        host, path = server
+        run("git", "remote", "add", "vessel", f"ssh://{host}/{path}" if path.startswith("~") else f"ssh://{host}{path}", cwd=root)
+        run("git", "push", "-q", "-u", "vessel", "main", cwd=root)
+        print(f"Pushed to {host}:{path}  (from now on: git push)")
+        run("ssh", host, f"cd {path} && python3 engine/vessel on")
+    else:
+        print("No `home`: it stays on this machine.")
+    print(f"\nNext: cd {root} && python3 engine/vessel check")
+
+
+def ssh_drift(identity, authorized_keys):
+    """Rule 2: keys that can log in but no owner declares. Returns problem lines."""
+    found = {}
+    for line in authorized_keys.splitlines():
+        parts = line.split()
+        key = next((" ".join(parts[i:i + 2]) for i in range(len(parts)) if PUBLIC_KEY.fullmatch(" ".join(parts[i:i + 2]))), None)
+        if key:
+            found[fingerprint(key)] = parts[-1] if parts[-1] != key.split()[1] else ""
+    declared = {fingerprint(e["public-key"]) for o in identity.get("owners") or [] for e in o.get("entry") or []
+                if e.get("kind") == "ssh-key" and e.get("public-key")}
+    return [f"{fp} can log in but no owner declares it ({comment or 'no comment'}): add its public key to its "
+            f"owner's `entry` in identity.json, or remove it from ~/.ssh/authorized_keys"
+            for fp, comment in found.items() if fp not in declared]
+
+
+# --- check -------------------------------------------------------------------------------------------------------
+
+SECRETISH = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|^[A-Za-z0-9_\-+/=]{40,}$")
+
+
+def find_root(start):
+    p = Path(start).expanduser().resolve()
+    for d in (p, *p.parents):
+        if (d / "identity.json").is_file():
+            return d
+    die(f"no vessel here: no identity.json in {p} or above it")
+
+
+def strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from strings(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from strings(v)
+
+
+def load_shape(root):
+    """Return (identity, {part: {id: thing}}, problems)."""
+    problems = []
+    shape = {part: {} for part in PARTS}
+    try:
+        identity = json.loads((root / "identity.json").read_text())
+    except json.JSONDecodeError as e:
+        return None, shape, [f"identity.json: isn't valid JSON: {e}"]
+    for part in PARTS:
+        folder = root / part
+        for f in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+            try:
+                shape[part][f.stem] = json.loads(f.read_text())
+            except json.JSONDecodeError as e:
+                problems.append(f"{part}/{f.stem}: isn't valid JSON: {e}")
+    return identity, shape, problems
+
+
+def readers_ok(access):
+    if access == "public":
+        return True
+    return isinstance(access, dict) and access and all(
+        k in ("people", "domains", "vessels") and isinstance(v, list) for k, v in access.items())
+
+
+def check(identity, shape):
+    """Return (problems, todos). Problems break the rules; todos are what the journey asks for next."""
+    problems, todos = [], []
+    owners = identity.get("owners") or []
+
+    if not isinstance(identity.get("addresses"), list):
+        problems.append("identity.json: `addresses` must be a list")
+    elif any(str(a).startswith("ssh://") for a in identity["addresses"]):
+        problems.append("identity.json: an ssh:// URL is where the vessel runs, not how others reach it: "
+                        "move it from `addresses` to `home`")
+    if "home" in identity and not HOME_URL.fullmatch(str(identity["home"])):
+        problems.append("identity.json: `home` is ssh://user@host, optionally with a folder: "
+                        f"ssh://user@host/~/folder (got {identity['home']!r})")
+    for value in strings(identity):
+        if SECRETISH.search(value):
+            problems.append("identity.json: something that looks like a secret (rule 3)")
+    unnamed = False
+    for i, o in enumerate(owners):
+        if not o.get("name") or not o.get("contact"):
+            unnamed = True
+        elif o.get("type") not in ("person", "company"):
+            problems.append(f"identity.json: owner {o['name']}: `type` is `person` or `company`")
+        for e in o.get("entry") or []:
+            who = o.get("name") or i + 1
+            if not e.get("kind"):
+                problems.append(f"identity.json: owner {who}: each `entry` needs a `kind`")
+            elif e["kind"] == "ssh-key":
+                key = e.get("public-key") or ""
+                if not key:
+                    problems.append(f"identity.json: owner {who}: an `ssh-key` entry needs its `public-key` "
+                                    "(the line from the .pub file, without the comment at the end)")
+                elif not PUBLIC_KEY.fullmatch(key):
+                    problems.append(f"identity.json: owner {who}: `public-key` is the key type and the key only, "
+                                    f"no comment: {' '.join(key.split()[:2])}")
+
+    for part, things in shape.items():
+        for id_, t in things.items():
+            if not t.get("kind"):
+                problems.append(f"{part}/{id_}: no `kind`")
+            if any(SECRETISH.search(s) for s in strings(t)):
+                problems.append(f"{part}/{id_}: something that looks like a secret (rule 3)")
+
+    for id_, k in shape["keys"].items():
+        if "direction" in k or "holders" in k:
+            problems.append(f"keys/{id_}: keys are only what the vessel holds. Who gets in belongs to the "
+                            "owners (full access), an input's `accepts`, or an output's `access`")
+    for id_, i in shape["inputs"].items():
+        if i.get("key") and i["key"] not in shape["keys"]:
+            problems.append(f"inputs/{id_}: key `{i['key']}` doesn't exist")
+    readable = set(shape["inputs"]) | set(shape["keys"])
+    for id_, l in shape["loops"].items():
+        if not l.get("trigger") or not l.get("run"):
+            problems.append(f"loops/{id_}: a loop needs a `trigger` and a `run`")
+        for r in l.get("reads") or []:
+            if r not in readable:
+                problems.append(f"loops/{id_}: reads `{r}`, which isn't an input or a key")
+        for w in l.get("writes") or []:
+            if w not in shape["outputs"] and w not in shape["inputs"]:
+                problems.append(f"loops/{id_}: writes `{w}`, which isn't an output or an input")
+    for id_, o in shape["outputs"].items():
+        if not readers_ok(o.get("access")):
+            problems.append(f'outputs/{id_}: `access` is "public" or {{"people": […], "domains": […], '
+                            f'"vessels": […]}} (got {o.get("access")!r})')
+
+    # The journey, in order: what the shape asks for next.
+    if not owners:
+        todos.append('Add yourself as an owner in identity.json: {"name": …, "type": "person", "contact": …}.')
+    elif unnamed:
+        todos.append("Fill in the owner info in identity.json: `name` and `contact`. If the ways in under "
+                     "`entry` belong to different people, split them into one owner each.")
+    elif not shape["inputs"]:
+        todos.append("Wire up your first input in inputs/ (and in keys/ any key the vessel uses to get it).")
+    elif not shape["loops"]:
+        todos.append("Register your first loop in loops/: what triggers it, what it runs, what it reads and writes.")
+    elif len(owners) < 2:
+        todos.append("Give someone else access: add them as an owner in identity.json, with how they get in.")
+    elif not shape["outputs"]:
+        todos.append("Publish your first output in outputs/, with its `access`.")
+    elif not any(i.get("kind") in ("mail", "mail-forward") for i in shape["inputs"].values()):
+        todos.append("Forward email to the vessel: a `mail` input.")
+    return problems, todos
+
+
+def located(problem):
+    """`inputs/feed: msg` → `inputs/feed.json: msg`, so editors can link each problem to its file."""
+    where, _, msg = problem.partition(": ")
+    path = "identity.json" if where == "identity.json" else f"{where}.json"
+    return f"{path}: {msg}"
+
+
+def cmd_check(a):
+    root = find_root(a.dir)
+    identity, shape, problems = load_shape(root)
+    if identity is None:
+        for p in problems:
+            print(f"✗ {located(p)}")
+        sys.exit(1)
+    more, todos = check(identity, shape)
+    problems += more
+
+    owners = identity.get("owners") or []
+    print(f"{root.name}")
+    print(f"  owners     {', '.join(o.get('name', '?') for o in owners) or '—'}")
+    print(f"  addresses  {', '.join(identity.get('addresses') or []) or '—'}")
+    print(f"  home       {identity.get('home') or '— (runs nowhere yet)'}")
+    for part in PARTS:
+        print(f"  {part:<10} {', '.join(shape[part]) or '—'}")
+    print()
+    for p in problems:
+        print(f"✗ {located(p)}")
+    if not problems:
+        print("✓ The shape is sound.")
+    if todos:
+        print("\nNext:")
+        for t in todos:
+            print(f"  → {t}")
+    sys.exit(1 if problems else 0)
+
+
+# --- the engine: run, on, off, status (where the vessel lives) -----------------------------------------------------
+#
+# The engine is one process, `vessel run`. It runs every loop itself, so the vessel needs nothing from the machine
+# but python3 and something that keeps that one process alive. `vessel on` uses cron for that (no root, any Unix);
+# a systemd unit, launchd, a container or a terminal tab work just as well. While it runs, it holds a lock: the lock
+# being held IS the vessel being ON. It writes what it's doing to engine.json every few seconds.
+
+TICK = 2                     # seconds between looks at the loops
+WRITE_EVERY = 5              # seconds between engine.json writes
+DRIFT_EVERY = 3600           # seconds between SSH drift checks
+LOG_MAX = 1_000_000          # bytes per loop log before it's cut in half
+HOOK = """#!/bin/sh
+# Installed by `engine/vessel on`. After each push: is the shape sound, and is the engine ON? (The engine itself
+# notices the new files within a few seconds and picks them up.) Its output shows in the pusher's terminal.
+cd "$GIT_DIR/.." && unset GIT_DIR
+python3 engine/vessel check
+sleep 3
+exec python3 engine/vessel status --here
+"""
+
+
+def state_dir(name):
+    return Path.home() / ".local" / "state" / "vessel" / name
+
+
+def data_dir(name):
+    return Path.home() / ".local" / "share" / "vessel" / name
+
+
+def now_iso(t=None):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if t is None else t))
+
+
+def expand(path, root):
+    return str(Path(path).expanduser()) if path.startswith("~") else str(root / path)
+
+
+UNITS = {"s": 1, "sec": 1, "m": 60, "min": 60, "h": 3600, "d": 86400}
+
+
+def seconds(text):
+    """'10m', '30s', '1h30m', '1d', '90' → seconds, or None."""
+    parts = re.findall(r"(\d+)\s*(sec|min|s|m|h|d)?", str(text))
+    if not parts or re.sub(r"[\d\s]|sec|min|[smhd]", "", str(text)):
+        return None
+    return sum(int(n) * UNITS[u or "s"] for n, u in parts) or None
+
+
+def lock(name):
+    """Take the engine's lock. Returns the open file while we hold it, or None if another engine holds it."""
+    state = state_dir(name)
+    state.mkdir(parents=True, exist_ok=True)
+    f = open(state / "engine.lock", "a+")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except BlockingIOError:
+        f.close()
+        return None
+
+
+def is_on(name):
+    f = lock(name)
+    if f:
+        f.close()   # we could take it, so nobody holds it: OFF
+        return False
+    return True
+
+
+def tree_signature(root):
+    """Changes whenever any file of the vessel changes (a push, or an edit on the machine)."""
+    sig = []
+    for d, dirs, files in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if x not in (".git", "__pycache__"))
+        for f in sorted(files):
+            try:
+                st = os.stat(os.path.join(d, f))
+                sig.append((os.path.join(d, f), st.st_mtime_ns, st.st_size))
+            except FileNotFoundError:
+                pass
+    return hash(tuple(sig))
+
+
+def paths_signature(paths):
+    sig = []
+    for p in paths:
+        try:
+            st = os.stat(p)
+            sig.append((p, st.st_mtime_ns, st.st_size))
+        except FileNotFoundError:
+            sig.append((p, None, None))
+    return tuple(sig)
+
+
+class Loop:
+    def __init__(self, lid, spec, root):
+        self.lid, self.spec, self.root = lid, spec, root
+        self.proc = self.log = None
+        self.last_start = self.last_end = self.last_exit = None
+        self.next_due = None
+        self.watch = None
+        self.why_not = self.plan()
+
+    def plan(self):
+        """None if this engine can run the loop, otherwise why not (shown, not acted on)."""
+        trig, run_ = self.spec.get("trigger"), self.spec.get("run")
+        where = self.spec.get("runs-on", "server")
+        if where != "server":
+            return f"runs on {where}, not here"
+        if not isinstance(trig, dict) or not isinstance(run_, str):
+            return "needs a `trigger` (an object) and a `run`"
+        if trig.get("always") is True:
+            self.kind, self.next_due = "always", 0
+        elif "every" in trig:
+            self.interval = seconds(trig["every"])
+            if not self.interval:
+                return f"`every` must be a duration like 30s, 10m, 1h or 1d (got {trig['every']!r})"
+            self.kind, self.next_due = "every", time.time() + 10
+        elif "file-appears" in trig:
+            self.kind, self.pattern = "file-appears", expand(trig["file-appears"], self.root)
+        elif "changes" in trig:
+            self.kind = "changes"
+            self.paths = [expand(p, self.root) for p in trig["changes"]]
+            self.watch = paths_signature(self.paths)
+        else:
+            return (f"trigger {', '.join(trig) or '{}'} isn't supported by this engine "
+                    "(it supports every, file-appears, changes, always)")
+        return None
+
+    def trigger_text(self):
+        t = self.spec.get("trigger") or {}
+        if not isinstance(t, dict):
+            return "?"
+        show = lambda v: ", ".join(map(str, v)) if isinstance(v, list) else str(v)
+        return "; ".join(k if v is True else f"{k} {show(v)}" for k, v in t.items())
+
+    def due(self, now):
+        if self.why_not or self.proc:
+            return False
+        if self.kind in ("every", "always"):
+            return now >= self.next_due
+        if self.kind == "file-appears":
+            return (self.last_end is None or now - self.last_end >= 5) and bool(glob.glob(self.pattern))
+        if self.kind == "changes":
+            sig = paths_signature(self.paths)
+            changed, self.watch = sig != self.watch, sig
+            return changed
+
+    def start(self, now, env, logs):
+        run_ = self.spec["run"]
+        cmd = [sys.executable, "-I", str(self.root / run_)] if run_.endswith(".py") else [str(self.root / run_)]
+        path = logs / f"{self.lid}.log"
+        if path.exists() and path.stat().st_size > LOG_MAX:
+            path.write_bytes(path.read_bytes()[-LOG_MAX // 2:])
+        self.log = open(path, "ab")
+        self.log.write(f"\n=== {now_iso(now)} start ({self.trigger_text()})\n".encode())
+        self.log.flush()
+        try:
+            self.proc = subprocess.Popen(cmd, cwd=self.root, env=env, stdin=subprocess.DEVNULL,
+                                         stdout=self.log, stderr=subprocess.STDOUT)
+        except OSError as e:
+            self.log.write(f"=== couldn't start: {e}\n".encode())
+            self.log.close()
+            self.proc, self.last_exit, self.last_end = None, f"couldn't start: {e}", now
+        self.last_start = now
+        if self.kind == "every":
+            self.next_due = now + self.interval
+
+    def reap(self, now):
+        if self.proc and self.proc.poll() is not None:
+            self.last_exit, self.last_end = self.proc.returncode, now
+            self.log.write(f"=== {now_iso(now)} exit {self.proc.returncode}\n".encode())
+            self.log.close()
+            self.proc = None
+            if self.kind == "always":
+                self.next_due = now + 5   # keep it running, but don't spin if it dies at once
+
+    def stop(self):
+        if self.proc:
+            self.proc.terminate()
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+            self.reap(time.time())
+
+    def report(self):
+        if self.why_not:
+            state = f"not running: {self.why_not}" if not self.why_not.startswith("runs on") else self.why_not
+        else:
+            state = "running" if self.proc else "waiting"
+        return {"state": state, "trigger": self.trigger_text(),
+                "last-start": self.last_start and now_iso(self.last_start),
+                "last-end": self.last_end and now_iso(self.last_end), "last-exit": self.last_exit,
+                "next": self.next_due and self.kind == "every" and now_iso(self.next_due) or None}
+
+
+class Engine:
+    def __init__(self, root):
+        self.root, self.name = root, root.name
+        self.state, self.data = state_dir(self.name), data_dir(self.name)
+        self.logs = self.state / "logs"
+        for d in (self.state, self.data, self.logs):
+            d.mkdir(parents=True, exist_ok=True)
+        self.env = {**os.environ, "VESSEL": self.name, "VESSEL_ROOT": str(root), "VESSEL_DATA": str(self.data)}
+        self.engine_file = root / "engine" / "vessel"
+        self.engine_sig = paths_signature([str(self.engine_file)])
+        self.started = time.time()
+        self.loops, self.drift, self.drift_at = {}, [], 0
+        self.load()
+
+    def load(self):
+        self.signature = tree_signature(self.root)
+        self.commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=self.root, text=True,
+                                     capture_output=True).stdout.strip() or None
+        identity, shape, problems = load_shape(self.root)
+        if identity is not None:
+            problems += check(identity, shape)[0]
+        self.identity, self.problems = identity or {}, [located(p) for p in problems]
+        new = {}
+        for lid, spec in shape["loops"].items():
+            old = self.loops.pop(lid, None)
+            if old and old.spec == spec:
+                new[lid] = old              # unchanged: keep its schedule and any run in progress
+            else:
+                if old:
+                    old.stop()
+                new[lid] = Loop(lid, spec, self.root)
+        for gone in self.loops.values():
+            gone.stop()
+        self.loops = new
+        self.drift_at = 0
+
+    def write(self, on=True):
+        now = time.time()
+        if now - self.drift_at >= DRIFT_EVERY:
+            keys = Path.home() / ".ssh" / "authorized_keys"
+            self.drift = ssh_drift(self.identity, keys.read_text()) if keys.is_file() else []
+            self.drift_at = now
+        tmp = self.state / "engine.json.tmp"
+        write_json(tmp, {"vessel": self.name, "on": on, "pid": os.getpid(), "since": now_iso(self.started),
+                         "heartbeat": now_iso(now), "commit": self.commit,
+                         "loops": {lid: l.report() for lid, l in self.loops.items()},
+                         "problems": self.problems, "drift": self.drift})
+        tmp.replace(self.state / "engine.json")
+
+    def run(self):
+        stopping = []
+        signal.signal(signal.SIGTERM, lambda *_: stopping.append(1))
+        signal.signal(signal.SIGINT, lambda *_: stopping.append(1))
+        print(f"engine: {self.name} is ON (pid {os.getpid()}; logs in {self.logs})", flush=True)
+        written = 0
+        while not stopping:
+            now = time.time()
+            if tree_signature(self.root) != self.signature:
+                if paths_signature([str(self.engine_file)]) != self.engine_sig:
+                    return "restart"        # the engine itself changed: start the new one
+                self.load()
+                print(f"engine: picked up the shape at {self.commit}", flush=True)
+            for l in self.loops.values():
+                l.reap(now)
+                if l.due(now):
+                    l.start(now, self.env, self.logs)
+            if now - written >= WRITE_EVERY:
+                self.write()
+                written = now
+            time.sleep(TICK)
+        return "stop"
+
+    def stop_all(self):
+        for l in self.loops.values():
+            l.stop()
+        self.write(on=False)
+
+
+def cmd_run(a):
+    root = find_root(a.dir)
+    held = lock(root.name)
+    if not held:
+        print(f"engine: {root.name} is already ON")
+        return
+    engine = Engine(root)
+    why = engine.run()
+    engine.stop_all()
+    held.close()
+    if why == "restart":
+        print("engine: the engine changed: restarting with the new one", flush=True)
+        os.execv(sys.executable, [sys.executable, "-I", str(engine.engine_file), "run", str(root)])
+    print(f"engine: {root.name} is OFF")
+
+
+def keeper_line(root):
+    return (f"* * * * * cd {shlex.quote(str(root))} && python3 -I engine/vessel run >/dev/null 2>&1"
+            f"  # vessel {root}")
+
+
+def crontab_lines():
+    try:
+        r = subprocess.run(["crontab", "-l"], text=True, capture_output=True)
+    except FileNotFoundError:
+        return None
+    return r.stdout.splitlines() if r.returncode == 0 else []
+
+
+def set_keeper(root, wanted):
+    """Add or remove this vessel's cron line. Returns False if this machine has no cron."""
+    lines = crontab_lines()
+    if lines is None:
+        return False
+    mark = f"# vessel {root}"
+    lines = [l for l in lines if not l.endswith(mark)] + ([keeper_line(root)] if wanted else [])
+    subprocess.run(["crontab", "-"], input="".join(l + "\n" for l in lines), text=True, check=True)
+    return True
+
+
+def has_keeper(root):
+    return any(l.endswith(f"# vessel {root}") for l in crontab_lines() or [])
+
+
+def cmd_on(a):
+    root = find_root(a.dir)
+    if (root / ".git").is_dir():
+        hook = root / ".git" / "hooks" / "post-receive"
+        hook.write_text(HOOK)
+        hook.chmod(0o755)
+    if set_keeper(root, True):
+        print("engine: kept alive by cron (every minute: start it if it isn't running). See it: crontab -l")
+    else:
+        print("engine: no cron here. Keep `python3 engine/vessel run` running another way "
+              "(a systemd unit, launchd, a container, a terminal tab)")
+    if not is_on(root.name):
+        subprocess.Popen([sys.executable, "-I", str(root / "engine" / "vessel"), "run", str(root)],
+                         cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        time.sleep(3)
+    show_status(root)
+
+
+def cmd_off(a):
+    root = find_root(a.dir)
+    set_keeper(root, False)
+    f = state_dir(root.name) / "engine.json"
+    if is_on(root.name) and f.is_file():
+        os.kill(json.loads(f.read_text())["pid"], signal.SIGTERM)
+        for _ in range(30):
+            if not is_on(root.name):
+                break
+            time.sleep(0.5)
+    show_status(root)
+
+
+def show_status(root):
+    name = root.name
+    on = is_on(name)
+    f = state_dir(name) / "engine.json"
+    e = json.loads(f.read_text()) if f.is_file() else None
+    if on and e:
+        print(f"{name}  ● ON   since {e['since']} · shape at {e['commit'] or '?'} · last heartbeat {e['heartbeat']}")
+    elif e:
+        how = "turned off" if not e.get("on") else "stopped unexpectedly"
+        print(f"{name}  ○ OFF  {how} · last seen {e['heartbeat']}")
+    else:
+        print(f"{name}  ○ OFF  never ran here. Turn it on: python3 engine/vessel on")
+    if not has_keeper(root):
+        print("  (nothing keeps it running here: `python3 engine/vessel on` adds a cron line)" if on else
+              "  (not kept alive: `python3 engine/vessel on` turns it on and keeps it on)")
+    if not e:
+        return
+    for lid, l in e["loops"].items():
+        mark = {"running": "▶", "waiting": "✓"}.get(l["state"], "·")
+        line = f"  {mark} {lid}: {l['state']} ({l['trigger']})"
+        if l.get("last-start"):
+            line += f" · last run {l['last-start']}, exit {l['last-exit'] if l['last-exit'] is not None else '…'}"
+        if l.get("next") and on:
+            line += f" · next {l['next']}"
+        print(line)
+    for p in e["problems"]:
+        print(f"  ✗ {p}")
+    for d in e["drift"]:
+        print(f"  ✗ drift: {d}")
+
+
+def cmd_status(a):
+    root = find_root(a.dir)
+    if not a.here:   # from an owner's machine: ask the machine the vessel lives on
+        identity = json.loads((root / "identity.json").read_text())
+        server = server_of(identity, root.name)
+        if server:
+            host, path = server
+            sys.exit(subprocess.run(["ssh", host, f"cd {path} && python3 engine/vessel status --here"]).returncode)
+    show_status(root)
+
+
+def main():
+    p = argparse.ArgumentParser(prog="vessel", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    n = sub.add_parser("new", help="make a new vessel")
+    n.add_argument("identity", nargs="?", help="the vessel's identity file, <name>.json")
+    n.add_argument("--dir", help="where to make the vessel's folder (default: next to the identity file)")
+    n.set_defaults(fn=cmd_new)
+    c = sub.add_parser("check", help="check the shape and say what's next")
+    c.add_argument("dir", nargs="?", default=".")
+    c.set_defaults(fn=cmd_check)
+    r = sub.add_parser("run", help="(engine) run the vessel's loops, in the foreground, until stopped")
+    r.add_argument("dir", nargs="?", default=".")
+    r.set_defaults(fn=cmd_run)
+    on = sub.add_parser("on", help="(engine) turn the vessel on here, and keep it on")
+    on.add_argument("dir", nargs="?", default=".")
+    on.set_defaults(fn=cmd_on)
+    off = sub.add_parser("off", help="(engine) turn the vessel off here")
+    off.add_argument("dir", nargs="?", default=".")
+    off.set_defaults(fn=cmd_off)
+    st = sub.add_parser("status", help="(engine) ON or OFF, each loop's last run, drift; asks the server unless --here")
+    st.add_argument("dir", nargs="?", default=".")
+    st.add_argument("--here", action="store_true")
+    st.set_defaults(fn=cmd_status)
+    a = p.parse_args()
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

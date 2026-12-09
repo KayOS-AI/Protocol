@@ -1,3 +1,5 @@
 # KayOS Protocol
 
-Specification that all clients connected to the KayOS network follow to interact with the network "brain" and with each other
+_Status: working draft_
+
+The "shape" & membrane that all clients in the KayOS network follow in order to interact with the network "brain" and with each other.

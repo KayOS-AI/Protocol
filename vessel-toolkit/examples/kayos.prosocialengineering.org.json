@@ -1,0 +1,37 @@
+{
+  "addresses": [
+    "https://kayos.prosocialengineering.org"
+  ],
+  "home": "ssh://omar@kayos.prosocialengineering.org",
+  "owners": [
+    {
+      "name": "Prosocial Eng LLC",
+      "type": "company",
+      "contact": "omar@prosocialengineering.org",
+      "entry": [
+        {
+          "kind": "ssh-key",
+          "public-key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ50gQ50HycpaMx8gT9EcMG12vswHL9/UnfceWxIqj4N",
+          "note": "Omar's ed25519 key"
+        },
+        {
+          "kind": "ssh-key",
+          "public-key": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDGTUZd5lzOe9dQIDet8gNaPEzIk8oQg2GcD38dfduUg0/e3FX7hGVWvgBZSete/stvEiCSJX6nSiMKvi42jVE2XuAaweEQqClczGq8YrC/Rwuw1kuL/G8D79moy184IXZvIaR1cJHI4i6lbbk9Gd3EHII1bsryztD9z4wzE4aLijduGrt+Mg6n7+SY+L0pL9jsgrY/UK2l+JKXghcTvZ/S+DG7fm3SJCuHYX473N8G+oYqiviaEiyQNJl3veNwn2p2Lf5jgL787+5uyC6yE1gopvIE0RNzJ8jOm4y/m85xybdZX2XTgs11Ha/LmjYhvGUvfz8/PcDz7SRkIEl0BONxC/TeUFj2xSNad4KTQPA8WlQX39Q5ZwGNpgs+E9+PjqW1M6xmsSkgYYPUDQe4q5PnrbGg8HTaN5oy4jAzXMnOfbqrfklWQZeacN+QhPjyhgAShOEOoIB7HjFfqzrdP36OHQfPul7DOFb1FX3EVrbxq8PXLC+QWLIsXAPZVyum9ds=",
+          "note": "Omar's RSA key"
+        }
+      ]
+    },
+    {
+      "name": "KayOS Collective, Inc.",
+      "type": "company",
+      "contact": "david@kayos.ai",
+      "entry": [
+        {
+          "kind": "hosting-account",
+          "issuer": "DigitalOcean",
+          "note": "Owns the droplet: console, root password reset, rebuild."
+        }
+      ]
+    }
+  ]
+}
