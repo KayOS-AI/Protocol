@@ -1,0 +1,35 @@
+{
+  "name": "vessel",
+  "displayName": "Vessel",
+  "description": "A basic UI for a KayOS vessel: its shape, and whether it's alive.",
+  "version": "0.0.1",
+  "publisher": "kayos",
+  "license": "UNLICENSED",
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["Other"],
+  "extensionKind": ["workspace"],
+  "activationEvents": ["workspaceContains:identity.json"],
+  "main": "./extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [{ "id": "vessel", "title": "Vessel", "icon": "media/vessel.svg" }]
+    },
+    "views": {
+      "vessel": [
+        { "id": "vessel.shape", "name": "Shape" },
+        { "id": "vessel.actions", "name": "Actions" }
+      ]
+    },
+    "commands": [
+      { "command": "vessel.check", "title": "Vessel: Check", "icon": "$(checklist)" },
+      { "command": "vessel.openStatusPage", "title": "Vessel: Open Status Page", "icon": "$(globe)" },
+      { "command": "vessel.refresh", "title": "Vessel: Refresh", "icon": "$(refresh)" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "vessel.openStatusPage", "when": "view == vessel.shape", "group": "navigation" },
+        { "command": "vessel.refresh", "when": "view == vessel.shape", "group": "navigation" }
+      ]
+    }
+  }
+}

@@ -21,17 +21,20 @@
   vessel status [DIR] [--here]
       ON or OFF, each loop's last run, problems and drift. From an owner's machine it asks the server.
 
-  vessel upgrade [DIR]                  (from the toolkit)
-      Copy this toolkit's engine into the vessel as engine/vessel, recording its version. Push to put it live:
-      the engine on the server notices and restarts itself.
+  vessel upgrade [DIR | ssh://user@host[/folder]]      (from the toolkit)
+      Copy this toolkit's engine into the vessel's engine/, recording its version. Given a vessel's home, it does
+      it over SSH and commits it there. A running engine notices its new copy and restarts itself.
 
   vessel check [DIR]
       Check the shape: every file is JSON with a kind, every reference points at something, no secrets.
       Then say what to do next.
 """
 import argparse
+import calendar
 import fcntl
 import glob
+import html
+import http.server
 import json
 import os
 import re
@@ -40,6 +43,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -136,32 +140,87 @@ def engine_version():
     return f"Protocol@{commit}" + ("+changes" if dirty else "")
 
 
-def copy_engine(root):
-    """Copy this tool into the vessel as engine/vessel, recording which version it is."""
-    (root / "engine").mkdir(exist_ok=True)
+def engine_files():
+    """What `new` and `upgrade` put in a vessel's engine/: {name: (text, mode)}. engine/vessel is this tool, with
+    the version it came from recorded in ENGINE_FROM."""
     text = Path(__file__).resolve().read_text()
-    text = text.replace("\nENGINE_FROM = None\n", f"\nENGINE_FROM = {engine_version()!r}\n", 1)
-    dest = root / "engine" / "vessel"
-    dest.write_text(text)
-    dest.chmod(0o755)
+    files = {"vessel": (text.replace("\nENGINE_FROM = None\n", f"\nENGINE_FROM = {engine_version()!r}\n", 1), 0o755)}
+    ui = KIT / "bin" / "starter-ui.sh"
+    if ui.is_file():
+        files["starter-ui.sh"] = (ui.read_text(), 0o755)
+    return files
+
+
+def copy_engine(root):
+    """Copy the engine into a vessel on this machine."""
+    (root / "engine").mkdir(exist_ok=True)
+    for name, (text, mode) in engine_files().items():
+        dest = root / "engine" / name
+        dest.write_text(text)
+        dest.chmod(mode)
+
+
+def recorded_version(text):
+    m = re.search(r"^ENGINE_FROM = '([^']*)'$", text, re.M)
+    return m.group(1) if m else ("unrecorded" if text else "none")
+
+
+def upgrade_remote(url):
+    """Upgrade the engine of the vessel at `url` (its home, ssh://user@host[/folder]) over one SSH connection,
+    and commit it there, authored by whoever runs this."""
+    server = server_of({"home": url}, "")
+    if not server:
+        die(f"`{url}` isn't a vessel's home: ssh://user@host, optionally with a folder")
+    host, path = server
+    files = engine_files()
+    ssh = lambda script, data=None: subprocess.run(["ssh", host, script], input=data, text=True, capture_output=True)
+    q = shlex.quote
+    folder = path if path.startswith("/") else "$HOME/" + q(path[2:])   # ~/x: let the server's shell find its home
+
+    r = ssh(f"cd {folder} && test -f identity.json && git status --porcelain -- engine && "
+            f"echo '---' && cat engine/vessel 2>/dev/null; true")
+    if r.returncode or "---" not in r.stdout:
+        die(f"no vessel at {host}:{path} ({r.stderr.strip() or 'no identity.json there'})")
+    dirty, _, before = r.stdout.partition("---\n")
+    if dirty.strip():
+        die(f"{host}:{path} has uncommitted changes in engine/: commit or undo them there first\n{dirty}")
+    old, new = recorded_version(before), engine_version()
+    if before == files["vessel"][0]:
+        print(f"engine: {host}:{path} already has this engine ({old})")
+        return
+
+    # Each file is written next to its place and moved in, so the running engine never reads a half-written one.
+    for name, (text, mode) in files.items():
+        r = ssh(f"cd {folder} && mkdir -p engine && cat > engine/.{name}.new && chmod {mode:o} engine/.{name}.new "
+                f"&& mv engine/.{name}.new engine/{name}", text)
+        if r.returncode:
+            die(f"couldn't write engine/{name} on {host}: {r.stderr.strip()}")
+    me = lambda k: subprocess.run(["git", "config", k], text=True, capture_output=True).stdout.strip()
+    who = f"-c user.name={q(me('user.name') or 'vessel upgrade')} -c user.email={q(me('user.email') or 'upgrade@vessel')}"
+    r = ssh(f"cd {folder} && git add engine && git {who} commit -q -m {q(f'Upgrade the engine: {old} → {new}')} "
+            f"&& git log --oneline -1")
+    if r.returncode:
+        die(f"the engine was written but not committed on {host}: {r.stderr.strip() or r.stdout.strip()}")
+    print(f"engine: {host}:{path}: {old} → {new}  (committed there: {r.stdout.strip()})")
+    print("The engine there notices its new copy and restarts itself within a few seconds.")
 
 
 def cmd_upgrade(a):
-    """Bring a vessel's engine (engine/vessel) up to this toolkit's version. Push to put it live."""
+    """Bring a vessel's engine (engine/) up to this toolkit's version: a folder here, or a vessel's home
+    (ssh://user@host[/folder]), upgraded over SSH and committed there."""
     if ENGINE_FROM:
         die("this is a vessel's own engine: upgrade with the toolkit's bin/vessel")
+    if a.dir.startswith("ssh://"):
+        return upgrade_remote(a.dir)
     root = find_root(a.dir)
-    dest = root / "engine" / "vessel"
-    before = dest.read_text() if dest.is_file() else ""
-    m = re.search(r"^ENGINE_FROM = '([^']*)'$", before, re.M)
-    old = m.group(1) if m else ("unrecorded" if before else "none")
+    before = {n: (root / "engine" / n).read_text() for n in engine_files() if (root / "engine" / n).is_file()}
+    old = recorded_version(before.get("vessel", ""))
     copy_engine(root)
-    new = dest.read_text()
-    if new == before:
+    if all(before.get(n) == t for n, (t, _) in engine_files().items()):
         print(f"engine: {name_of(root)} already has this engine ({old})")
         return
     print(f"engine: {name_of(root)}: {old} → {engine_version()}")
-    print(f"Put it live: cd {root} && git commit -am 'Upgrade the engine' && git push")
+    print(f"Commit it: cd {root} && git commit -am 'Upgrade the engine'  (and git push, if it has a home)")
 
 
 def cmd_new(a):
@@ -405,7 +464,7 @@ def cmd_check(a):
     print(f"{identity.get('name') or root.name}")
     print(f"  owners     {', '.join(o.get('name', '?') for o in owners) or '—'}")
     print(f"  addresses  {', '.join(identity.get('addresses') or []) or '—'}")
-    print(f"  home       {identity.get('home') or '— (runs nowhere yet)'}")
+    print(f"  home       {identity.get('home') or '— (runs where this folder is)'}")
     for part in PARTS:
         print(f"  {part:<10} {', '.join(shape[part]) or '—'}")
     print()
@@ -427,7 +486,7 @@ def cmd_check(a):
 # a systemd unit, launchd, a container or a terminal tab work just as well. While it runs, it holds a lock: the lock
 # being held IS the vessel being ON. It writes what it's doing to engine.json every few seconds.
 
-TICK = 2                     # seconds between looks at the loops
+TICK = 1                     # seconds between looks at the loops (and between heartbeats)
 WRITE_EVERY = 5              # seconds between engine.json writes
 DRIFT_EVERY = 3600           # seconds between SSH drift checks
 LOG_MAX = 1_000_000          # bytes per loop log before it's cut in half
@@ -627,8 +686,9 @@ class Engine:
         self.env = {**os.environ, "VESSEL": self.name, "VESSEL_ROOT": str(root), "VESSEL_DATA": str(self.data)}
         self.engine_file = root / "engine" / "vessel"
         self.engine_sig = paths_signature([str(self.engine_file)])
-        self.started = time.time()
+        self.started = self.beat = time.time()
         self.loops, self.drift, self.drift_at = {}, [], 0
+        self.web = self.web_at = None
         self.load()
 
     def load(self):
@@ -652,6 +712,54 @@ class Engine:
             gone.stop()
         self.loops = new
         self.drift_at = 0
+        pages = [o.get("serve") or "127.0.0.1:8740" for o in shape["outputs"].values() if o.get("kind") == "status-page"]
+        self.serve_status_page(pages[0] if pages else None)
+
+    def serve_status_page(self, at):
+        """The `status-page` output: a page that says this vessel is ON. Only the living engine serves it, so when
+        the engine stops, the page stops: whatever sits in front of it (Caddy, via starter-ui.sh) then says OFF."""
+        if at == self.web_at:
+            return
+        if self.web:
+            self.web.shutdown()
+            self.web.server_close()
+            self.web = None
+        self.web_at = at
+        if not at:
+            return
+        host, _, port = at.rpartition(":")
+        engine = self
+
+        class Page(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body, kind = (json.dumps(engine.public(), indent=2), "application/json") if self.path == "/status.json" \
+                    else (status_html(engine.public()), "text/html; charset=utf-8")
+                data = body.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", kind)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        try:
+            self.web = http.server.ThreadingHTTPServer((host or "127.0.0.1", int(port)), Page)
+        except (OSError, ValueError) as e:
+            self.problems.append(f"outputs: the status page can't be served at {at}: {e}")
+            self.web_at = None
+            return
+        threading.Thread(target=self.web.serve_forever, daemon=True).start()
+
+    def public(self):
+        """What the status page shows: only whether the vessel is on, and its heartbeat (the last pass of the main
+        loop). Times are milliseconds since 1970. Loops and problems stay off it: they reveal the shape."""
+        now = time.time()
+        return {"vessel": self.name, "state": "on" if now - self.beat < 10 else "stuck",
+                "since": int(self.started * 1000), "beat": int(self.beat * 1000), "now": int(now * 1000),
+                "engine": ENGINE_FROM}
 
     def write(self, on=True):
         now = time.time()
@@ -673,7 +781,7 @@ class Engine:
         print(f"engine: {self.name} is ON (pid {os.getpid()}; logs in {self.logs})", flush=True)
         written = 0
         while not stopping:
-            now = time.time()
+            now = self.beat = time.time()
             if tree_signature(self.root) != self.signature:
                 if paths_signature([str(self.engine_file)]) != self.engine_sig:
                     return "restart"        # the engine itself changed: start the new one
@@ -690,9 +798,82 @@ class Engine:
         return "stop"
 
     def stop_all(self):
+        self.serve_status_page(None)
         for l in self.loops.values():
             l.stop()
         self.write(on=False)
+
+
+STATUS_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__VESSEL__</title>
+<style>
+  :root { --on: #4ade80; --stuck: #fbbf24; --off: #8f8a8a; }
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0; min-height: 100vh; display: grid; place-items: center;
+         background: #101312; color: #e8efe9; transition: background .6s; }
+  body.off { background: #141212; } body.stuck { background: #15130e; }
+  main { text-align: center; padding: 2rem; }
+  h1 { font-size: 1.25rem; font-weight: 500; margin: 0 0 1rem; }
+  .state { font-size: 4rem; font-weight: 700; letter-spacing: .05em; color: var(--on); transition: color .4s; }
+  .off .state { color: var(--off); } .stuck .state { color: var(--stuck); }
+  .dot { display: inline-block; width: .6em; height: .6em; border-radius: 50%; background: currentColor;
+         vertical-align: .08em; margin-right: .3em; box-shadow: 0 0 .5em currentColor; }
+  .off .dot { background: transparent; border: .08em solid currentColor; box-shadow: none; box-sizing: border-box; }
+  .dot.beat { animation: beat .7s ease-out; }
+  @keyframes beat { 0% { transform: scale(1.45); box-shadow: 0 0 1.4em currentColor; } 100% { transform: scale(1); } }
+  p { color: #9fb0a5; margin: .25rem 0; font-size: .9rem; font-variant-numeric: tabular-nums; }
+  .small { font-size: .75rem; opacity: .7; margin-top: 1rem; }
+</style></head>
+<body><main>
+  <h1>__VESSEL__</h1>
+  <div class="state"><span class="dot" id="dot"></span><span id="word">ON</span></div>
+  <p id="line1">&nbsp;</p>
+  <p id="line2">&nbsp;</p>
+  <p class="small" id="engine">&nbsp;</p>
+</main>
+<script>
+// Asks the engine every second. The engine answers only while it runs: no answer means OFF, an old beat means
+// it's alive but stuck. Nothing here is cached; what you see is at most a second old.
+let s = __INITIAL__, offset = s.now - Date.now(), seen = s.beat, ok = true;
+const $ = id => document.getElementById(id);
+const span = ms => { let t = Math.max(0, Math.floor(ms / 1000)), d = Math.floor(t / 86400), h = Math.floor(t % 86400 / 3600),
+  m = Math.floor(t % 3600 / 60), x = t % 60; return (d ? d + "d " : "") + (d || h ? h + "h " : "") + (d || h || m ? m + "m " : "") + x + "s"; };
+function draw() {
+  const now = Date.now() + offset, age = now - s.beat;
+  const state = !ok ? "off" : age > 10000 ? "stuck" : "on";
+  document.body.className = state === "on" ? "" : state;
+  $("word").textContent = state.toUpperCase();
+  document.title = s.vessel + " · " + state.toUpperCase();
+  if (state === "on") {
+    $("line1").textContent = "Running for " + span(now - s.since);
+    $("line2").textContent = "Last beat " + (age / 1000).toFixed(1) + "s ago";
+  } else if (state === "stuck") {
+    $("line1").textContent = "The engine answers, but its last beat was " + span(age) + " ago.";
+    $("line2").textContent = "Its loops may not be running.";
+  } else {
+    $("line1").textContent = "The engine isn't answering.";
+    $("line2").textContent = "Last heard from " + span(Date.now() - lastOk) + " ago.";
+  }
+  $("engine").textContent = "engine " + (s.engine || "unrecorded");
+}
+let lastOk = Date.now();
+async function poll() {
+  try {
+    const r = await fetch("/status.json", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    const next = await r.json();
+    s = next; offset = s.now - Date.now(); ok = true; lastOk = Date.now();
+    if (s.beat !== seen) { seen = s.beat; const d = $("dot"); d.classList.remove("beat"); void d.offsetWidth; d.classList.add("beat"); }
+  } catch (e) { ok = false; }
+}
+setInterval(poll, 1000); setInterval(draw, 100); draw();
+</script></body></html>
+"""
+
+
+def status_html(p):
+    return (STATUS_PAGE.replace("__VESSEL__", html.escape(p["vessel"]))
+            .replace("__INITIAL__", json.dumps(p).replace("</", "<\\/")))
 
 
 def cmd_run(a):
@@ -778,7 +959,11 @@ def show_status(root):
     on = is_on(name)
     f = state_dir(name) / "engine.json"
     e = json.loads(f.read_text()) if f.is_file() else None
-    if on and e:
+    stale = e and on and time.time() - calendar.timegm(time.strptime(e["heartbeat"], "%Y-%m-%dT%H:%M:%SZ")) > 30
+    if stale:
+        print(f"{name}  ◐ STUCK  the engine is running but its last heartbeat was {e['heartbeat']}: its loops may "
+              f"not be running. Restart it: python3 engine/vessel off && python3 engine/vessel on")
+    elif on and e:
         print(f"{name}  ● ON   since {e['since']} · shape at {e['commit'] or '?'} · last heartbeat {e['heartbeat']}")
         print(f"  engine {e.get('engine') or 'unrecorded'}")
     elif e:
@@ -840,7 +1025,7 @@ def main():
     st.add_argument("--here", action="store_true")
     st.set_defaults(fn=cmd_status)
     up = sub.add_parser("upgrade", help="bring a vessel's engine up to this toolkit's version")
-    up.add_argument("dir", nargs="?", default=".")
+    up.add_argument("dir", nargs="?", default=".", help="the vessel's folder, or its home: ssh://user@host[/folder]")
     up.set_defaults(fn=cmd_upgrade)
     a = p.parse_args()
     a.fn(a)

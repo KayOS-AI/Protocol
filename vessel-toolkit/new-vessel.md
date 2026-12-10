@@ -80,6 +80,21 @@ python3 engine/vessel status     # ON or OFF, and each loop's last run (asks the
 
 In VS Code, open the folder and press ⇧⌘B. Problems show up in the Problems panel.
 
+## 4. The status page
+
+Every new vessel comes with one output, `outputs/status.json`: a public page that says whether the vessel is
+**● ON** or **○ OFF**.
+- **The engine serves it** on `127.0.0.1:8740` while it runs.
+- **To put it on the web,** run this once as root on the server. Your vessel's domain must already point at the
+  server:
+  ```sh
+  ssh root@example.org 'bash /home/USER/vessel/engine/starter-ui.sh'
+  ```
+  It installs Caddy, which gets HTTPS certificates on its own, and serves the page at every `https://` address in
+  `identity.json`.
+- **When the engine doesn't answer, Caddy shows ○ OFF itself.** The page is honest even when the engine is dead.
+- **Run it again** whenever you change the addresses or the status page.
+
 ## Next
 
 `check` lists the next steps: wire up an input, add a loop, add another owner, publish an output. Each one is a

@@ -1,0 +1,7 @@
+{
+  "kind": "status-page",
+  "label": "Is this vessel on?",
+  "access": "public",
+  "serve": "127.0.0.1:8740",
+  "note": "Served by the engine while it runs. engine/starter-ui.sh (run once as root) puts it on the web at each https:// address, and says OFF when the engine doesn't answer."
+}
