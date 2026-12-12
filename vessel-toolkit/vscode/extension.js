@@ -53,6 +53,17 @@ function statusPageAddress(shape) {
   return null;
 }
 
+// What an output opens when clicked, if it's something to look at: its own `url`; the status page; or, for a
+// `page` output, its `file` as the engine serves it beside the status page (/pages/<file name>). Otherwise null,
+// and clicking opens the output's JSON.
+function outputUrl(shape, o) {
+  if (typeof o.url === "string" && /^https?:\/\//.test(o.url)) return o.url;
+  if (o.kind === "status-page") return `http://${o.serve || "127.0.0.1:8740"}/`;
+  const at = statusPageAddress(shape);
+  if (o.kind === "page" && typeof o.file === "string" && at) return `http://${at}/pages/${path.basename(o.file)}`;
+  return null;
+}
+
 // Where this vessel's status page might be: its address on the machine it runs on (which is this one, for a local
 // vessel or through Remote-SSH), then each public https:// address in identity.json.
 function statusPages(vessel, at) {
@@ -158,6 +169,14 @@ class Shape {
       }
       it.description = desc;
       it.tooltip = t.label || t.note || id;
+      // An output you can look at opens itself; the row's inline button still opens its JSON.
+      const url = node.part === "outputs" && outputUrl(v.shape, t);
+      if (url) {
+        it.command = { command: "vessel.openUrl", title: "Open", arguments: [url] };
+        it.contextValue = "output-link";
+        it.file = path.join(v.root, node.part, `${id}.json`);
+        it.tooltip += `\n(click: open ${url})`;
+      }
       return it;
     });
   }
@@ -233,6 +252,16 @@ function activate(context) {
     vscode.window.registerTreeDataProvider("vessel.actions", tasks),
     vscode.window.registerTreeDataProvider("vessel.shape", shape),
     vscode.commands.registerCommand("vessel.refresh", load),
+    // Outputs open in a VS Code tab (the built-in Simple Browser), or in the browser if that isn't available.
+    vscode.commands.registerCommand("vessel.openUrl", async url => {
+      try {
+        await vscode.commands.executeCommand("simpleBrowser.show", url, { viewColumn: vscode.ViewColumn.Active });
+      } catch {
+        vscode.env.openExternal(vscode.Uri.parse(url));
+      }
+    }),
+    vscode.commands.registerCommand("vessel.openFile", node => node && node.file &&
+      vscode.commands.executeCommand("vscode.open", vscode.Uri.file(node.file))),
     vscode.commands.registerCommand("vessel.check", () => {
       if (!vessel) return;
       const t = vscode.window.createTerminal({ name: `${vessel.name}: check`, cwd: vessel.root });

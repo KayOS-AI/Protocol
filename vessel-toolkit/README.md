@@ -1,15 +1,12 @@
 # vessel-toolkit
 
-Make KayOS vessels: a folder with an `identity.json` and four folders beside it (the shape, per [the protocol](../RFC-1.md)).
+Make KayOS vessels: a folder with an `identity.json` and four folders beside it (the shape, per [the protocol](../RFC-1.md)). `template/` is the structure, and `bin/vessel` is a CLI  for generating new ones / updating existing ones. 
 
-| Path | What |
-|---|---|
-| `template/` | What a new vessel starts as: an empty shape and a README |
-| `bin/vessel` | The CLI (Python 3, standard library only) |
+`vscode/` contains a VS Code extension that acts as a simple UI for interacting with a given vessel (whether it's running locally or on a remote server). 
 
 ```sh
-bin/vessel new omar-kayos.json                # the identity file is the seed (or: vessel new, and answer)
-cd ~/vessels/omar-kayos && python3 engine/vessel check   # what's sound, and what to do next
+bin/vessel new omar-kayos.json               # the identity file is the seed 
+cd omar-kayos && python3 engine/vessel check 
 ```
 
 A vessel starts from its identity file, `<name>.json`:
@@ -26,4 +23,4 @@ A vessel starts from its identity file, `<name>.json`:
 }
 ```
 
-The file name is the vessel's name. `home` says where it runs (the folder defaults to `~/vessel`): `new` makes its running copy there, pushes, and reports any SSH key that can log in there but that no owner declares. `vessel check` then walks you through the rest: wire up an input, register a loop, give someone access, publish an output, forward email.
+The file name is the vessel's name. `home` says where it runs (the folder defaults to `~/vessel`): `new` makes its running copy there. `vessel check` then walks you through the rest: wire up an input, register a loop, give someone access, publish an output, forward email etc.

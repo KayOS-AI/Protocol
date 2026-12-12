@@ -17,7 +17,9 @@ Like the engine, it's a reference implementation: a starting point, extended as 
   stale, and **○ OFF** when the engine doesn't answer. Click it to open the status page.
 - **The Vessel sidebar** (the ◉ icon in the activity bar) has two views:
   - **Shape**, what the vessel is: owners, keys, inputs, loops and outputs, with each loop's state and last run.
-    Clicking an item opens its file. Its title bar has buttons for the **Status Page** and **Refresh**.
+    Clicking an item opens its file, except an output you can look at, which opens in a VS Code tab (the Simple Browser): the status
+    page, a `page` output's `file` as the engine serves it (`/pages/<file name>`, beside the status page), or any
+    output with a `url`. Its JSON is still one click away, on the row's `{}` button. Its title bar has buttons for the **Status Page** and **Refresh**.
   - **Actions**, what you can do: every task in the vessel's `.vscode/tasks.json`; click one to run it. Add a task
     there and it shows up.
 

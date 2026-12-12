@@ -23,9 +23,18 @@
     "commands": [
       { "command": "vessel.check", "title": "Vessel: Check", "icon": "$(checklist)" },
       { "command": "vessel.openStatusPage", "title": "Vessel: Open Status Page", "icon": "$(globe)" },
-      { "command": "vessel.refresh", "title": "Vessel: Refresh", "icon": "$(refresh)" }
+      { "command": "vessel.refresh", "title": "Vessel: Refresh", "icon": "$(refresh)" },
+      { "command": "vessel.openUrl", "title": "Vessel: Open Output" },
+      { "command": "vessel.openFile", "title": "Open JSON", "icon": "$(json)" }
     ],
     "menus": {
+      "commandPalette": [
+        { "command": "vessel.openUrl", "when": "false" },
+        { "command": "vessel.openFile", "when": "false" }
+      ],
+      "view/item/context": [
+        { "command": "vessel.openFile", "when": "view == vessel.shape && viewItem == output-link", "group": "inline" }
+      ],
       "view/title": [
         { "command": "vessel.openStatusPage", "when": "view == vessel.shape", "group": "navigation" },
         { "command": "vessel.refresh", "when": "view == vessel.shape", "group": "navigation" }
