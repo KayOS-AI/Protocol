@@ -8,16 +8,27 @@
   "engines": { "vscode": "^1.90.0" },
   "categories": ["Other"],
   "extensionKind": ["workspace"],
-  "activationEvents": ["workspaceContains:identity.json"],
+  "activationEvents": ["workspaceContains:identity.json", "workspaceContains:*/identity.json", "onStartupFinished"],
   "main": "./extension.js",
   "contributes": {
+    "configuration": {
+      "title": "Vessel",
+      "properties": {
+        "vessel.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "The vessel's folder, when it isn't the folder you opened (e.g. `~/vessel` with your home folder open). `~` is the home folder of the machine the files are on. Empty: found by itself, at the top of an open folder or one level down."
+        }
+      }
+    },
     "viewsContainers": {
       "activitybar": [{ "id": "vessel", "title": "Vessel", "icon": "media/vessel.svg" }]
     },
     "views": {
       "vessel": [
-        { "id": "vessel.shape", "name": "Shape" },
-        { "id": "vessel.actions", "name": "Actions" }
+        { "id": "vessel.shape", "name": "Shape", "when": "vessel.found" },
+        { "id": "vessel.actions", "name": "Actions", "when": "vessel.found" }
       ]
     },
     "commands": [

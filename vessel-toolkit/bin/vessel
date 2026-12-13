@@ -23,7 +23,8 @@
 
   vessel upgrade [DIR | ssh://user@host[/folder]]      (from the toolkit)
       Copy this toolkit's engine into the vessel's engine/, recording its version. Given a vessel's home, it does
-      it over SSH and commits it there. A running engine notices its new copy and restarts itself.
+      it over SSH and commits it there. A running engine notices its new copy and restarts itself. Over SSH it
+      also installs the toolkit's VS Code extension there (vscode/install.sh).
 
   vessel check [DIR]
       Check the shape: every file is JSON with a kind, every reference points at something, no secrets.
@@ -37,6 +38,7 @@ import html
 import http.server
 import json
 import os
+import random
 import re
 import shlex
 import shutil
@@ -53,6 +55,26 @@ KIT = Path(__file__).resolve().parent.parent
 ENGINE_FROM = None
 TEMPLATE = KIT / "template"
 PARTS = ("keys", "inputs", "loops", "outputs")
+# The colours a new vessel's editor can wear (its status bar and accents, in .vscode/settings.json): one is picked at
+# random, so each vessel's window looks like itself. Each is light enough for the dark text (#191817) on top of it.
+PALETTE = (
+    "#3ebb6d",  # KayOS green
+    "#5ccf9e",  # mint
+    "#3cc4c0",  # teal
+    "#4cb8e6",  # sky
+    "#6b9ff2",  # cornflower
+    "#9b8cf2",  # lavender
+    "#c77ddb",  # orchid
+    "#e86a9e",  # pink
+    "#e5625c",  # coral
+    "#f0907a",  # salmon
+    "#e8833a",  # orange
+    "#f2c230",  # yellow
+    "#9ccc4a",  # lime
+    "#c9a27a",  # tan
+    "#a3b4c7",  # slate
+    "#d9d0c1",  # sand
+)
 
 
 def die(msg):
@@ -130,6 +152,21 @@ def identity_from_questions():
     return name, identity
 
 
+def look_shades(colour):
+    """The whole window's colours, made from the vessel's one colour: the frame wears it, and every surface inside
+    (editor, sidebar, panels, menus) is a dark shade of it, so the window reads as one thing, not a frame on a theme."""
+    rgb = lambda h: [int(h[i:i + 2], 16) for i in (1, 3, 5)]
+    mix = lambda share: "#" + "".join(f"{round(c * share + b * (1 - share)):02x}" for c, b in zip(rgb(colour), rgb("#121212")))
+    return {"colour": colour, "sunken": mix(.07), "surface": mix(.10), "raised": mix(.16),
+            "line": mix(.24), "hover": mix(.22), "selected": mix(.34)}
+
+
+def fill_look(text, colour):
+    """Fill a .vscode/settings.json template's {{colour}}, {{surface}}, ... with the shades of `colour`."""
+    for name, value in look_shades(colour).items():
+        text = text.replace("{{" + name + "}}", value)
+    return text
+
 def engine_version():
     """The toolkit's commit, e.g. `Protocol@7a365e8`, with `+changes` if it has uncommitted changes."""
     git = lambda *a: subprocess.run(["git", "-C", str(KIT), *a], text=True, capture_output=True)
@@ -205,13 +242,29 @@ def upgrade_remote(url):
     print("The engine there notices its new copy and restarts itself within a few seconds.")
 
 
+def install_extension(url):
+    """Put the toolkit's VS Code extension on the vessel's server too, with vscode/install.sh, so the editor there
+    matches. Separate from the engine: without that script (or once the extension is published), this does nothing."""
+    script = KIT / "vscode" / "install.sh"
+    if not script.is_file():
+        return
+    r = subprocess.run(["bash", str(script), url], text=True, capture_output=True)
+    if r.returncode:
+        print(f"extension: not installed ({r.stderr.strip() or r.stdout.strip()})", file=sys.stderr)
+    else:
+        print(f"extension: {r.stdout.strip()}")
+        print("Reload the VS Code window on that server to run it (⇧⌘P → Developer: Reload Window).")
+
+
 def cmd_upgrade(a):
     """Bring a vessel's engine (engine/) up to this toolkit's version: a folder here, or a vessel's home
     (ssh://user@host[/folder]), upgraded over SSH and committed there."""
     if ENGINE_FROM:
         die("this is a vessel's own engine: upgrade with the toolkit's bin/vessel")
     if a.dir.startswith("ssh://"):
-        return upgrade_remote(a.dir)
+        upgrade_remote(a.dir)
+        install_extension(a.dir)
+        return
     root = find_root(a.dir)
     before = {n: (root / "engine" / n).read_text() for n in engine_files() if (root / "engine" / n).is_file()}
     old = recorded_version(before.get("vessel", ""))
@@ -261,6 +314,8 @@ def cmd_new(a):
     shutil.copytree(TEMPLATE, root)
     readme = root / "README.md"
     readme.write_text(readme.read_text().replace("{{name}}", name))
+    look = root / ".vscode" / "settings.json"
+    look.write_text(fill_look(look.read_text(), random.choice(PALETTE)))
     write_json(root / "identity.json", identity)
     # The vessel carries its own engine (this tool), in plain sight, so nothing needs installing: not in the
     # editor, and later not on the server either. It sits beside the shape, in engine/.

@@ -1,0 +1,120 @@
+{
+  // This vessel's look, made by `vessel new` from one colour ({{colour}}, picked at random from its palette): the
+  // frame around the window wears it, and everything inside is a dark shade of it. Saved changes show at once in
+  // any open window. Each colour is set for unfocused windows too: most themes would otherwise turn them grey.
+  "workbench.colorCustomizations": {
+    // ---- The frame: the vessel's colour, with dark text on it ----------------------------------------------------
+    "window.activeBorder": "{{colour}}",
+    "window.inactiveBorder": "{{colour}}",
+
+    "titleBar.activeBackground": "{{colour}}",
+    "titleBar.inactiveBackground": "{{colour}}",
+    "titleBar.activeForeground": "#191817",
+    "titleBar.inactiveForeground": "#191817cc",
+    "titleBar.border": "{{colour}}",
+    "commandCenter.background": "#19181714",
+    "commandCenter.activeBackground": "#19181726",
+    "commandCenter.foreground": "#191817",
+    "commandCenter.inactiveForeground": "#191817cc",
+    "commandCenter.border": "#19181740",
+    "commandCenter.inactiveBorder": "#19181726",
+
+    "activityBar.background": "{{colour}}",
+    "activityBar.foreground": "#191817",
+    "activityBar.inactiveForeground": "#19181799",
+    "activityBar.activeBorder": "#191817",
+    "activityBar.activeBackground": "#1918171f",
+    "activityBar.activeFocusBorder": "#191817",
+    "activityBar.border": "{{colour}}",
+    "activityBarBadge.background": "#191817",
+    "activityBarBadge.foreground": "{{colour}}",
+
+    "statusBar.background": "{{colour}}",
+    "statusBar.inactiveBackground": "{{colour}}",
+    "statusBar.foreground": "#191817",
+    "statusBar.border": "{{colour}}",
+    "statusBar.noFolderBackground": "{{colour}}",
+    "statusBarItem.remoteBackground": "#191817",
+    "statusBarItem.remoteForeground": "{{colour}}",
+
+    // ---- Inside: dark shades of the colour ------------------------------------------------------------------------
+    // The editor.
+    "editor.background": "{{surface}}",
+    "editorGutter.background": "{{surface}}",
+    "editor.lineHighlightBackground": "{{raised}}",
+    "editor.lineHighlightBorder": "{{raised}}",
+    "editor.selectionBackground": "{{colour}}40",
+    "editor.inactiveSelectionBackground": "{{colour}}26",
+    "editor.findMatchHighlightBackground": "{{colour}}33",
+    "editorCursor.foreground": "{{colour}}",
+    "editorLineNumber.activeForeground": "{{colour}}",
+    "editorIndentGuide.background1": "{{line}}",
+    "editorWidget.background": "{{raised}}",
+    "editorWidget.border": "{{line}}",
+    "editorHoverWidget.background": "{{raised}}",
+    "editorHoverWidget.border": "{{line}}",
+    "editorSuggestWidget.background": "{{raised}}",
+    "editorSuggestWidget.border": "{{line}}",
+    "editorGroup.border": "{{line}}",
+    "breadcrumb.background": "{{surface}}",
+    "minimap.background": "{{surface}}",
+
+    // Tabs.
+    "editorGroupHeader.tabsBackground": "{{sunken}}",
+    "editorGroupHeader.tabsBorder": "{{line}}",
+    "tab.activeBackground": "{{surface}}",
+    "tab.unfocusedActiveBackground": "{{surface}}",
+    "tab.inactiveBackground": "{{sunken}}",
+    "tab.border": "{{sunken}}",
+    "tab.activeBorder": "{{surface}}",
+    "tab.activeBorderTop": "{{colour}}",
+    "tab.unfocusedActiveBorderTop": "{{colour}}",
+    "tab.hoverBackground": "{{hover}}",
+
+    // The sidebar, and the panel below the editor (terminal, problems, output).
+    "sideBar.background": "{{sunken}}",
+    "sideBar.border": "{{line}}",
+    "sideBarSectionHeader.background": "{{sunken}}",
+    "sideBarSectionHeader.border": "{{line}}",
+    "panel.background": "{{sunken}}",
+    "panel.border": "{{line}}",
+    "panelTitle.activeBorder": "{{colour}}",
+    "terminal.background": "{{sunken}}",
+    "terminalCursor.foreground": "{{colour}}",
+
+    // Lists and trees (the file explorer, the Vessel views).
+    "list.hoverBackground": "{{hover}}",
+    "list.activeSelectionBackground": "{{selected}}",
+    "list.inactiveSelectionBackground": "{{hover}}",
+    "list.focusOutline": "{{colour}}",
+    "list.highlightForeground": "{{colour}}",
+    "tree.indentGuidesStroke": "{{line}}",
+
+    // Menus, the command palette, inputs, buttons.
+    "menu.background": "{{raised}}",
+    "menu.border": "{{line}}",
+    "menu.selectionBackground": "{{selected}}",
+    "quickInput.background": "{{raised}}",
+    "quickInputList.focusBackground": "{{selected}}",
+    "widget.border": "{{line}}",
+    "input.background": "{{surface}}",
+    "input.border": "{{line}}",
+    "dropdown.background": "{{raised}}",
+    "dropdown.border": "{{line}}",
+    "focusBorder": "{{colour}}",
+    "button.background": "{{colour}}",
+    "button.foreground": "#191817",
+    "button.hoverBackground": "{{colour}}dd",
+    "badge.background": "{{colour}}",
+    "badge.foreground": "#191817",
+    "progressBar.background": "{{colour}}",
+    "textLink.foreground": "{{colour}}",
+    "textLink.activeForeground": "{{colour}}",
+    "scrollbarSlider.background": "{{colour}}26",
+    "scrollbarSlider.hoverBackground": "{{colour}}40",
+    "scrollbarSlider.activeBackground": "{{colour}}59",
+    "notifications.background": "{{raised}}",
+    "notifications.border": "{{line}}"
+  },
+  "window.title": "${rootName} — ${activeEditorShort}"
+}

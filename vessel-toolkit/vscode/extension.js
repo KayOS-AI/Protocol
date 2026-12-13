@@ -1,6 +1,7 @@
 // The Vessel extension: a basic UI for a KayOS vessel. Plain JavaScript, no dependencies, no build step.
 //
-// It switches on in any folder with an identity.json at its top (a vessel), and shows:
+// It finds the vessel (a folder with an identity.json at its top) at the `vessel.path` setting, else at the top of
+// an open folder, else one level down (so with your home folder open, ~/vessel is found). It shows:
 //   - in the status bar: the vessel's name with a dot that blinks on each heartbeat; STUCK or OFF only when it's
 //     not alive. Asked of the vessel's status page every second;
 //   - in the Vessel sidebar, two views: Shape, what the vessel is (owners, keys, inputs, loops, outputs,
@@ -19,12 +20,46 @@ function readJSON(file) {
   try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; }
 }
 
+const isVessel = dir => fs.existsSync(path.join(dir, "identity.json"));
+
+// Where the vessel is: the `vessel.path` setting if set (~ means the home folder of the machine the files are on),
+// else an open folder that is one, else the first folder one level down that is one.
 function findVessel() {
-  for (const f of vscode.workspace.workspaceFolders || []) {
-    const root = f.uri.fsPath;
-    if (fs.existsSync(path.join(root, "identity.json"))) return root;
+  const set = vscode.workspace.getConfiguration("vessel").get("path");
+  if (set) {
+    const dir = path.resolve(set.replace(/^~(?=$|\/)/, os.homedir()));
+    return isVessel(dir) ? dir : null;
+  }
+  const tops = (vscode.workspace.workspaceFolders || []).map(f => f.uri.fsPath);
+  for (const top of tops) if (isVessel(top)) return top;
+  for (const top of tops) {
+    let names = [];
+    try { names = fs.readdirSync(top).filter(n => !n.startsWith(".")).sort(); } catch {}
+    for (const n of names) if (isVessel(path.join(top, n))) return path.join(top, n);
   }
   return null;
+}
+
+// Is the vessel itself an open folder? Then VS Code reads its .vscode/ on its own; otherwise the extension does.
+const isOpenFolder = root => (vscode.workspace.workspaceFolders || []).some(f => f.uri.fsPath === root);
+
+// .vscode/*.json files allow comments and trailing commas: drop them (outside strings) before parsing.
+function readJSONC(file) {
+  let text;
+  try { text = fs.readFileSync(file, "utf8"); } catch { return null; }
+  let out = "", inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      out += c;
+      if (c === "\\") out += text[++i] || "";
+      else if (c === '"') inString = false;
+    } else if (c === '"') { inString = true; out += c; }
+    else if (c === "/" && text[i + 1] === "/") { while (i < text.length && text[i] !== "\n") i++; out += "\n"; }
+    else if (c === "/" && text[i + 1] === "*") { i = text.indexOf("*/", i + 2); if (i < 0) break; i++; }
+    else out += c;
+  }
+  try { return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1")); } catch { return null; }
 }
 
 function loadShape(root) {
@@ -197,7 +232,7 @@ class Tasks {
 
   async getChildren() {
     if (!this.vessel) return [];
-    return (await vesselTasks()).map(task => {
+    return (await vesselTasks(this.vessel)).map(task => {
       const it = new vscode.TreeItem(task.name, vscode.TreeItemCollapsibleState.None);
       it.description = task.detail || "";
       it.tooltip = `${task.name}${task.detail ? "\n" + task.detail : ""}\n(click: run it)`;
@@ -209,10 +244,41 @@ class Tasks {
 }
 
 // The vessel's own tasks: the ones in its .vscode/tasks.json, not those other extensions offer (npm scripts etc.).
-async function vesselTasks() {
+// When the vessel isn't an open folder, VS Code doesn't load that file, so they're made from it here: shell tasks
+// run in the vessel's folder (without their problem matchers, which only VS Code's own loading understands).
+async function vesselTasks(vessel) {
+  if (vessel && !isOpenFolder(vessel.root)) return ownTasks(vessel.root);
   try {
     return (await vscode.tasks.fetchTasks()).filter(t => t.source === "Workspace").sort((a, b) => a.name.localeCompare(b.name));
   } catch { return []; }
+}
+
+function ownTasks(root) {
+  const file = readJSONC(path.join(root, ".vscode", "tasks.json"));
+  const fill = s => typeof s === "string" ? s.replace(/\$\{workspaceFolder\}/g, root) : s;
+  return ((file && file.tasks) || []).filter(d => d.label && d.command).map(d => {
+    const args = (d.args || []).map(fill);
+    const command = [fill(d.command), ...args.map(a => JSON.stringify(a))].join(" ");
+    const task = new vscode.Task({ type: "vessel", label: d.label }, vscode.TaskScope.Workspace, d.label, "Vessel",
+      new vscode.ShellExecution(command, { cwd: root }), []);
+    task.detail = d.detail;
+    if (d.presentation) task.presentationOptions = { ...d.presentation, reveal: { always: 1, silent: 2, never: 3 }[d.presentation.reveal] };
+    return task;
+  }).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// The vessel's look (the colours in its .vscode/settings.json). When the vessel isn't an open folder, VS Code
+// doesn't read that file, so the extension copies the colours into this window's own settings (the open folder's
+// .vscode/settings.json): only when they differ, so nothing is written on an ordinary start.
+async function wearLook(vessel) {
+  if (!vessel || isOpenFolder(vessel.root) || !vscode.workspace.workspaceFolders) return;
+  const own = readJSONC(path.join(vessel.root, ".vscode", "settings.json"));
+  const colours = own && own["workbench.colorCustomizations"];
+  if (!colours) return;
+  const config = vscode.workspace.getConfiguration("workbench");
+  const now = config.inspect("colorCustomizations").workspaceValue;
+  if (JSON.stringify(now) === JSON.stringify(colours)) return;
+  try { await config.update("colorCustomizations", colours, vscode.ConfigurationTarget.Workspace); } catch {}
 }
 
 const ICONS = { keys: "key", inputs: "arrow-down", loops: "sync", outputs: "arrow-up" };
@@ -240,11 +306,28 @@ function activate(context) {
   const pulse = new Pulse(context);
   let vessel = null;
 
+  // Watch the vessel's own files (not everything that's open: that may be a whole machine).
+  let watcher = null;
+  const watch = root => {
+    if (watcher && watcher.root === root) return;
+    if (watcher) watcher.dispose();
+    watcher = null;
+    if (!root) return;
+    watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(root), "**/*.json"));
+    watcher.root = root;
+    // The shape changed on disk (an edit, a pull, a push to the server): read it again.
+    watcher.onDidChange(load); watcher.onDidCreate(load); watcher.onDidDelete(load);
+  };
+  context.subscriptions.push({ dispose: () => watcher && watcher.dispose() });
+
   const load = () => {
     const root = findVessel();
     vessel = root ? { root, ...loadShape(root) } : null;
+    vscode.commands.executeCommand("setContext", "vessel.found", !!vessel);
     shape.set(vessel);
     tasks.set(vessel);
+    watch(root);
+    wearLook(vessel);
   };
   load();
 
@@ -269,7 +352,7 @@ function activate(context) {
       t.sendText("python3 engine/vessel check");
     }),
     vscode.commands.registerCommand("vessel.runTask", async name => {
-      const task = (await vesselTasks()).find(t => t.name === name);
+      const task = (await vesselTasks(vessel)).find(t => t.name === name);
       if (task) vscode.tasks.executeTask(task);
     }),
     vscode.commands.registerCommand("vessel.openStatusPage", () => {
@@ -284,10 +367,11 @@ function activate(context) {
     }),
   );
 
-  // The shape changed on disk (an edit, a pull, a push to the server): read it again.
-  const watcher = vscode.workspace.createFileSystemWatcher("**/*.json");
-  watcher.onDidChange(load); watcher.onDidCreate(load); watcher.onDidDelete(load);
-  context.subscriptions.push(watcher);
+  // Look again when the setting or the open folders change.
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration(e => e.affectsConfiguration("vessel.path") && load()),
+    vscode.workspace.onDidChangeWorkspaceFolders(load),
+  );
 
   // This extension's own files changed (it's linked from the toolkit): offer a reload to run the new version.
   let offered = null;
