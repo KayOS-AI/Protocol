@@ -24,11 +24,18 @@
   vessel upgrade [DIR | ssh://user@host[/folder]]      (from the toolkit)
       Copy this toolkit's engine into the vessel's engine/, recording its version. Given a vessel's home, it does
       it over SSH and commits it there. A running engine notices its new copy and restarts itself. Over SSH it
-      also installs the toolkit's VS Code extension there (vscode/install.sh).
+      also sets up the server for working on the vessel: the toolkit's VS Code extension (vscode/install.sh) and
+      one Claude Code agent for the server (claude/install.sh). `new` does the same for a vessel with a home.
 
   vessel check [DIR]
       Check the shape: every file is JSON with a kind, every reference points at something, no secrets.
       Then say what to do next.
+
+  vessel key <id> [DIR] [--service S] [--kind K] [--account A] [--grants G] [--expires E] [--note N]
+      Give the vessel a key: keys/<id>.json says what it is (in git), and the secret itself, read from stdin (or
+      asked for, unseen), goes in $VESSEL_DATA/keys/<id> on this machine only, readable by its user alone. The key
+      file's `secret` points there. For a key that exists already, the secret is replaced (a rolled token), and
+      only the fields given change.
 """
 import argparse
 import calendar
@@ -231,18 +238,26 @@ def upgrade_remote(url):
     print("The engine there notices its new copy and restarts itself within a few seconds.")
 
 
-def install_extension(url):
-    """Put the toolkit's VS Code extension on the vessel's server too, with vscode/install.sh, so the editor there
-    matches. Separate from the engine: without that script (or once the extension is published), this does nothing."""
-    script = KIT / "vscode" / "install.sh"
-    if not script.is_file():
-        return
-    r = subprocess.run(["bash", str(script), url], text=True, capture_output=True)
-    if r.returncode:
-        print(f"extension: not installed ({r.stderr.strip() or r.stdout.strip()})", file=sys.stderr)
-    else:
-        print(f"extension: {r.stdout.strip()}")
-        print("Reload the VS Code window on that server to run it (⇧⌘P → Developer: Reload Window).")
+def install_extras(url):
+    """Set up the vessel's server for working on it, beyond the engine, with the toolkit's install scripts: each is
+    separate, and without its script (e.g. once the extension is published), that part does nothing.
+      vscode/install.sh   the VS Code extension, so the editor there matches
+      claude/install.sh   one Claude Code agent for the server (one session list and memory, whatever folder is open)
+    """
+    reload = False
+    for label, script in (("extension", KIT / "vscode" / "install.sh"), ("agent", KIT / "claude" / "install.sh")):
+        if not script.is_file():
+            continue
+        r = subprocess.run(["bash", str(script), url], text=True, capture_output=True)
+        if r.returncode:
+            print(f"{label}: not set up ({r.stderr.strip() or r.stdout.strip()})", file=sys.stderr)
+            continue
+        print(f"{label}: {r.stdout.strip()}")
+        if r.stderr.strip():
+            print(f"{label}: {r.stderr.strip()}", file=sys.stderr)
+        reload = reload or "already" not in r.stdout
+    if reload:
+        print("Reload the VS Code window on that server, and open new terminals, to use them.")
 
 
 def cmd_upgrade(a):
@@ -252,7 +267,7 @@ def cmd_upgrade(a):
         die("this is a vessel's own engine: upgrade with the toolkit's bin/vessel")
     if a.dir.startswith("ssh://"):
         upgrade_remote(a.dir)
-        install_extension(a.dir)
+        install_extras(a.dir)
         return
     root = find_root(a.dir)
     before = {n: (root / "engine" / n).read_text() for n in engine_files() if (root / "engine" / n).is_file()}
@@ -320,6 +335,7 @@ def cmd_new(a):
         run("git", "push", "-q", "-u", "vessel", "main", cwd=root)
         print(f"Pushed to {host}:{path}  (from now on: git push)")
         run("ssh", host, f"cd {path} && python3 engine/vessel on")
+        install_extras(f"ssh://{host}{path}" if path.startswith("/") else f"ssh://{host}/{path}")
     else:
         print("No `home`: it stays on this machine.")
     print(f"\nNext: cd {root} && python3 engine/vessel check")
@@ -1034,6 +1050,62 @@ def show_status(root):
         print(f"  ✗ drift: {d}")
 
 
+# --- key -----------------------------------------------------------------------------------------------------------
+
+KEY_ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
+
+
+def cmd_key(a):
+    """Give the vessel a key: its description in keys/<id>.json, its secret in $VESSEL_DATA/keys/<id>."""
+    import getpass
+    root = find_root(a.dir)
+    if not KEY_ID.fullmatch(a.id):
+        die(f"`{a.id}`: a key's id is lowercase letters, digits, '_' or '-' (it becomes a file name)")
+    file = root / "keys" / f"{a.id}.json"
+    try:
+        key = json.loads(file.read_text()) if file.exists() else {}
+    except json.JSONDecodeError as e:
+        die(f"{file} isn't valid JSON: {e}")
+    new = not key
+
+    # The secret: from stdin when it's piped (the editor passes it so), else asked for without showing it. Never
+    # an argument, which other users on the machine could see in the process list.
+    secret = (sys.stdin.read() if not sys.stdin.isatty() else getpass.getpass(f"Secret for {a.id} (not shown): ")).strip()
+    if not secret:
+        die("no secret given: nothing changed")
+    if SECRETISH.search(a.id) or any(SECRETISH.search(v or "") for v in (a.service, a.account, a.grants, a.note)):
+        die("one of the fields looks like a secret: the secret goes on stdin, never in the key file")
+
+    store = data_dir(name_of(root)) / "keys"
+    store.mkdir(parents=True, exist_ok=True)
+    store.chmod(0o700)
+    path = store / a.id
+    tmp = store / f".{a.id}.new"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(secret + "\n")
+    os.replace(tmp, path)
+
+    given = {"kind": a.kind, "service": a.service, "account": a.account, "grants": a.grants,
+             "expires": a.expires, "note": a.note}
+    if new:
+        key = {"kind": a.kind or "api-token", "service": a.service or a.id, "account": a.account or "",
+               "grants": a.grants or "", "expires": a.expires or "", "secret": f"$VESSEL_DATA/keys/{a.id}",
+               "note": a.note or "The secret lives only on this machine, never in git."}
+        key = {k: v for k, v in key.items() if v != "" or k in ("grants", "expires")}
+    else:
+        key.update({k: v for k, v in given.items() if v})
+        key["secret"] = f"$VESSEL_DATA/keys/{a.id}"
+    file.parent.mkdir(exist_ok=True)
+    write_json(file, key)
+
+    print(f"{'Added' if new else 'Updated'} keys/{a.id}.json; its secret is in {path} (only you can read it).")
+    for field, what in (("grants", "what it can do"), ("expires", "when it expires (YYYY-MM-DD, or never)")):
+        if not key.get(field):
+            print(f"  → Say {what} in `{field}`: keys/{a.id}.json")
+    print("Loops read it from $VESSEL_DATA/keys/" + a.id + ". Commit keys/" + a.id + ".json: the secret isn't in it.")
+
+
 def cmd_status(a):
     root = find_root(a.dir)
     if not a.here:   # from an owner's machine: ask the machine the vessel lives on
@@ -1068,6 +1140,12 @@ def main():
     st.add_argument("dir", nargs="?", default=".")
     st.add_argument("--here", action="store_true")
     st.set_defaults(fn=cmd_status)
+    k = sub.add_parser("key", help="give the vessel a key: a description in keys/, the secret only on this machine")
+    k.add_argument("id", help="the key's name, e.g. cloudflare")
+    k.add_argument("dir", nargs="?", default=".")
+    for field in ("service", "kind", "account", "grants", "expires", "note"):
+        k.add_argument(f"--{field}")
+    k.set_defaults(fn=cmd_key)
     up = sub.add_parser("upgrade", help="bring a vessel's engine up to this toolkit's version")
     up.add_argument("dir", nargs="?", default=".", help="the vessel's folder, or its home: ssh://user@host[/folder]")
     up.set_defaults(fn=cmd_upgrade)

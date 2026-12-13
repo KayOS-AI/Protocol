@@ -32,6 +32,7 @@
       ]
     },
     "commands": [
+      { "command": "vessel.addKey", "title": "Vessel: Add a Key", "icon": "$(add)" },
       { "command": "vessel.check", "title": "Vessel: Check", "icon": "$(checklist)" },
       { "command": "vessel.openStatusPage", "title": "Vessel: Open Status Page", "icon": "$(globe)" },
       { "command": "vessel.refresh", "title": "Vessel: Refresh", "icon": "$(refresh)" },
@@ -44,7 +45,8 @@
         { "command": "vessel.openFile", "when": "false" }
       ],
       "view/item/context": [
-        { "command": "vessel.openFile", "when": "view == vessel.shape && viewItem == output-link", "group": "inline" }
+        { "command": "vessel.openFile", "when": "view == vessel.shape && viewItem == output-link", "group": "inline" },
+        { "command": "vessel.addKey", "when": "view == vessel.shape && viewItem == group-keys", "group": "inline" }
       ],
       "view/title": [
         { "command": "vessel.openStatusPage", "when": "view == vessel.shape", "group": "navigation" },

@@ -232,14 +232,19 @@ class Tasks {
 
   async getChildren() {
     if (!this.vessel) return [];
-    return (await vesselTasks(this.vessel)).map(task => {
+    const add = new vscode.TreeItem("Add a key", vscode.TreeItemCollapsibleState.None);
+    add.description = "a token or password the vessel can use";
+    add.tooltip = "Describe it in keys/, and keep its secret on this machine only, never in git\n(click: add one)";
+    add.iconPath = new vscode.ThemeIcon("key");
+    add.command = { command: "vessel.addKey", title: "Add a key" };
+    return [add, ...(await vesselTasks(this.vessel)).map(task => {
       const it = new vscode.TreeItem(task.name, vscode.TreeItemCollapsibleState.None);
       it.description = task.detail || "";
       it.tooltip = `${task.name}${task.detail ? "\n" + task.detail : ""}\n(click: run it)`;
       it.iconPath = new vscode.ThemeIcon("play");
       it.command = { command: "vessel.runTask", title: "Run", arguments: [task.name] };
       return it;
-    });
+    })];
   }
 }
 
@@ -290,12 +295,63 @@ function item(label, count, icon, part) {
   it.description = String(count);
   it.iconPath = new vscode.ThemeIcon(icon);
   it.part = part;
+  it.contextValue = `group-${part}`;
   return it;
 }
 
 function ago(iso) {
   const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
   return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`;
+}
+
+// ---- adding a key ----------------------------------------------------------------------------------------------
+
+// Asks for a key (its name, what it's for, its secret) and hands it to the vessel's engine, `vessel key`, which
+// writes keys/<id>.json and keeps the secret in $VESSEL_DATA/keys/<id>. The secret goes on the engine's stdin, never
+// on its command line, and isn't kept here.
+async function addKey(vessel, done) {
+  const ask = (o) => vscode.window.showInputBox({ ignoreFocusOut: true, ...o });
+  const id = await ask({
+    title: "Add a key (1/5): its name", prompt: "Lowercase, e.g. cloudflare. It becomes keys/<name>.json.",
+    validateInput: s => /^[a-z0-9][a-z0-9_-]*$/.test(s) ? null : "Lowercase letters, digits, '_' or '-'",
+  });
+  if (!id) return;
+  const exists = fs.existsSync(path.join(vessel.root, "keys", `${id}.json`));
+  const service = exists ? "" : await ask({ title: "Add a key (2/5): the service", prompt: "Whose key it is, e.g. Cloudflare", value: cap(id) });
+  if (service === undefined) return;
+  const grants = await ask({ title: `${exists ? "Replace" : "Add"} a key (3/5): what it can do`, prompt: "e.g. Read all resources, all accounts and zones. Empty: keep it as it is / fill it in later." });
+  if (grants === undefined) return;
+  const expires = await ask({ title: `${exists ? "Replace" : "Add"} a key (4/5): when it expires`, prompt: "YYYY-MM-DD, or never. Empty: keep it as it is / fill it in later." });
+  if (expires === undefined) return;
+  const secret = await ask({
+    title: `${exists ? "Replace" : "Add"} a key (5/5): the secret`, password: true,
+    prompt: `Paste the token. It's kept on this machine only (${vessel.name}'s data folder), never in git.`,
+    validateInput: s => s.trim() ? null : "The secret can't be empty",
+  });
+  if (!secret) return;
+
+  const args = [path.join(vessel.root, "engine", "vessel"), "key", id, vessel.root];
+  for (const [flag, value] of [["service", service], ["grants", grants], ["expires", expires]]) {
+    if (value) args.push(`--${flag}`, value);
+  }
+  const { spawn } = require("child_process");
+  const run = spawn("python3", args, { cwd: vessel.root });
+  let out = "";
+  run.stdout.on("data", d => out += d); run.stderr.on("data", d => out += d);
+  run.stdin.end(secret + "\n");
+  run.on("close", code => {
+    done();
+    const said = out.trim().replace(/^vessel: /, "");
+    if (code && /invalid choice: 'key'/.test(said)) {
+      return vscode.window.showErrorMessage(`The key wasn't added: ${vessel.name}'s engine is older than adding keys. ` +
+        "Upgrade it from the toolkit: bin/vessel upgrade (with the vessel's folder, or its ssh:// home).");
+    }
+    if (code) return vscode.window.showErrorMessage(`The key wasn't added: ${said}`);
+    vscode.window.showInformationMessage(said.split("\n")[0], "Open key file").then(pick => {
+      if (pick) vscode.commands.executeCommand("vscode.open", vscode.Uri.file(path.join(vessel.root, "keys", `${id}.json`)));
+    });
+  });
+  run.on("error", e => vscode.window.showErrorMessage(`The key wasn't added: ${e.message}`));
 }
 
 // ---- wiring ----------------------------------------------------------------------------------------------------
@@ -345,6 +401,7 @@ function activate(context) {
     }),
     vscode.commands.registerCommand("vessel.openFile", node => node && node.file &&
       vscode.commands.executeCommand("vscode.open", vscode.Uri.file(node.file))),
+    vscode.commands.registerCommand("vessel.addKey", () => vessel && addKey(vessel, load)),
     vscode.commands.registerCommand("vessel.check", () => {
       if (!vessel) return;
       const t = vscode.window.createTerminal({ name: `${vessel.name}: check`, cwd: vessel.root });
