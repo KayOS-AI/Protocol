@@ -186,6 +186,12 @@
     "input": {
       "type": "object",
       "properties": {
+        "url": {
+          "description": "Where it comes from, as a URI: e.g. https:// for something the vessel fetches (with key if it needs one), or mailto: for mail sent to it.",
+          "type": "string",
+          "format": "uri",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:"
+        },
         "key": {
           "description": "The key the vessel uses to get it: an id in `keys`.",
           "$ref": "#/$defs/id"

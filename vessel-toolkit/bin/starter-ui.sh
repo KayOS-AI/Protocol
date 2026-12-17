@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# starter-ui.sh: put this vessel on the web: its status page, and, for a did:web, its DID document. Run it once, as
+# starter-ui.sh: put this vessel on the web (its status page, and, for a did:web, its DID document) and on email. Run it once, as
 # root, on the machine the vessel lives on:
 #
 #   ssh root@HOST 'bash /home/USER/vessel/engine/starter-ui.sh'
@@ -11,6 +11,13 @@
 # /<path>/did.json for did:web:host:path. Run it again after changing the status page or its url, the DID or
 # the owners' keys; it only rewrites this vessel's own files: its Caddy file, /etc/caddy/vessel-<…>.caddy, and its
 # DID document.
+#
+# Mail: for each input whose `url` is mailto:<address>, it installs a mail server (OpenSMTPD) that takes mail for that
+# address from the owners' `contact` addresses only, and hands each message to `engine/vessel mail-in`, which keeps
+# it (in the input's `stores`) only if it's DKIM-signed by the sender's domain. Receive only: it sends nothing. The
+# mail server is the machine's, so one vessel per machine can have mail: /etc/smtpd.conf is written for it. Until the
+# address's domain has an MX record pointing here, nobody's mail comes: it's set up, and unused. Run it again after
+# changing the owners or the mail inputs.
 set -euo pipefail
 
 die() { echo "starter-ui.sh: $*" >&2; exit 1; }
@@ -39,6 +46,85 @@ print(name, slug, ", ".join(d for d in domains if d), serve, sep="\t")
 EOF
 )
 
+# Mail, from the shape: the mail inputs (id, address, folder) and the owners' addresses.
+inputs=() owners=()
+while IFS=$'\t' read -r what a b c; do
+  case $what in
+    input) inputs+=("$a"$'\t'"$b"$'\t'"$c") ;;
+    owner) owners+=("$a") ;;
+  esac
+done < <(python3 -I "$vessel/engine/vessel" mail-owners "$vessel")
+
+if ((${#inputs[@]})); then
+  ((${#owners[@]})) || die "the vessel takes mail, but no owner's \`contact\` is an email address: nobody could write to it"
+  [[ $vessel =~ ^[A-Za-z0-9/._-]+$ ]] || die "the mail server can't run the engine from $vessel: give it a path without spaces or quotes"
+  user=$(stat -c %U "$vessel")
+  conf=/etc/smtpd.conf
+  mark="# Written by $vessel/engine/starter-ui.sh from the vessel's shape. Don't edit: change the shape and run it again."
+  fresh=""
+  if ! command -v smtpd >/dev/null; then
+    ! command -v sendmail >/dev/null || die "another mail server is installed here (there's a sendmail): starter-ui.sh sets up OpenSMTPD, and won't replace it"
+    echo "Installing OpenSMTPD…"
+    apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends opensmtpd python3-dkim
+    fresh=1
+  fi
+  python3 -I -c 'import dkim' 2>/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends python3-dkim
+  if [[ -f $conf && -z $fresh ]] && [[ $(head -n1 "$conf") != "$mark" ]]; then
+    if grep -q "^# Written by .*/engine/starter-ui.sh" "$conf"; then
+      die "$conf is another vessel's ($(head -n1 "$conf" | sed 's/^# Written by \(.*\)\/engine.*/\1/')): one vessel per machine can have mail"
+    fi
+    die "$conf isn't one starter-ui.sh wrote: move it aside (mv $conf $conf.mine) and run this again"
+  fi
+
+  # The owners: the mail server takes mail only from these (the envelope's sender, at the door). mail-in then
+  # checks the message's From and its DKIM signature, against vessel.json as it is when the mail comes.
+  printf '%s\n' "${owners[@]}" >/etc/smtpd.vessel-owners.new
+  mv /etc/smtpd.vessel-owners.new /etc/smtpd.vessel-owners
+
+  {
+    echo "$mark"
+    echo "# Mail for the vessel's mail inputs, from its owners only; and this machine's own mail, as Ubuntu sets it up."
+    echo "table aliases file:/etc/aliases"
+    echo "table vessel_owners file:/etc/smtpd.vessel-owners"
+    echo "table vessel_user { \"@\" = \"$user\" }   # the vessel's mail goes to its user, who runs mail-in"
+    echo "listen on 0.0.0.0   # every IPv4 address, this machine's own (127.0.0.1) included"
+    echo 'action "local" mbox alias <aliases>'
+    echo 'action "relay" relay'
+    for i in "${inputs[@]}"; do
+      IFS=$'\t' read -r id address folder <<<"$i"
+      echo "action \"vessel-$id\" mda \"/usr/bin/python3 -I $vessel/engine/vessel mail-in $id $vessel\" virtual <vessel_user>"
+    done
+    for i in "${inputs[@]}"; do
+      IFS=$'\t' read -r id address folder <<<"$i"
+      echo "match from any mail-from <vessel_owners> for domain \"${address#*@}\" rcpt-to \"$address\" action \"vessel-$id\""
+    done
+    echo 'match for local action "local"'
+    echo 'match from local for any action "relay"'
+  } >"$conf.new"
+  out=$(smtpd -n -f "$conf.new" 2>&1) || die "OpenSMTPD doesn't accept the config it was given ($conf.new): $out"
+  mv "$conf.new" "$conf"
+  if command -v ufw >/dev/null && ufw status | grep -q "^Status: active"; then ufw allow 25/tcp >/dev/null; fi
+  systemctl restart opensmtpd
+  sleep 2
+  if command -v ss >/dev/null && [[ -z $(ss -Hltn 'sport = :25') ]]; then
+    die "OpenSMTPD didn't start: nothing listens on port 25 (see: journalctl -u opensmtpd)"
+  fi
+
+  for i in "${inputs[@]}"; do
+    IFS=$'\t' read -r id address folder <<<"$i"
+    domain=${address#*@}
+    echo "Taking mail for $address from ${owners[*]}, into \$VESSEL_DATA/$folder/new/ (log: inputs.$id.log)."
+    mx=$(command -v dig >/dev/null && dig +short MX "$domain" | sort -n | head -n1 | awk '{print $2}' | sed 's/\.$//' || true)
+    if [[ -n $mx ]]; then
+      echo "  $domain's mail goes to $mx (its MX record). If that isn't this machine, mail for it won't come here."
+    else
+      echo "  It comes once $domain's DNS sends mail here, with these records (until then, nothing comes):"
+      echo "    $domain.  MX  10 $domain."
+      echo "    $domain.  A   <this machine's IP>"
+    fi
+  done
+fi
+
 # A did:web: where its document goes (host, then path), and the document itself, made from vessel.json.
 did_host="" did_path=""
 if where=$(python3 -I "$vessel/engine/vessel" did --where "$vessel" 2>/dev/null); then
@@ -51,7 +137,10 @@ if where=$(python3 -I "$vessel/engine/vessel" did --where "$vessel" 2>/dev/null)
   mv "$docroot$did_path.new" "$docroot$did_path"
   chmod -R a+rX /var/lib/vessel
 fi
-[[ -n $serve || -n $did_path ]] || die "nothing to put on the web: no output has \`serve\`, and the DID isn't a did:web"
+if [[ -z $serve && -z $did_path ]]; then
+  ((${#inputs[@]})) && exit 0
+  die "nothing to put on the web: no output has \`serve\`, and the DID isn't a did:web"
+fi
 [[ -n $domains ]] || die "no domain to serve at: give the status page (the output with \`serve\`) an https:// \`url\`, or the vessel a did:web"
 
 if ! command -v caddy >/dev/null; then
