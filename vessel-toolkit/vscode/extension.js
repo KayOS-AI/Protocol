@@ -72,6 +72,14 @@ function loadShape(root) {
     try { files = fs.readdirSync(dir).filter(f => f.endsWith(".json")).sort(); } catch {}
     for (const f of files) shape[part][f.slice(0, -5)] = readJSON(path.join(dir, f)) || {};
   }
+  // MCP servers connected in .mcp.json are keys too, as the engine reads them: .mcp.json is the truth, and a
+  // keys/<name>.json beside it only describes the server (grants, expires, note).
+  const servers = (readJSON(path.join(root, ".mcp.json")) || {}).mcpServers || {};
+  for (const [name, s] of Object.entries(servers)) {
+    const at = s.url || [s.command, ...(s.args || [])].filter(Boolean).join(" ");
+    shape.keys[name] = { kind: "mcp", service: name, ...shape.keys[name],
+                         mcp: { transport: s.type || (s.command ? "stdio" : "http"), at } };
+  }
   return { identity, shape, name: identity.name || path.basename(root) };
 }
 
@@ -204,6 +212,16 @@ class Shape {
       }
       it.description = desc;
       it.tooltip = t.label || t.note || id;
+      if (t.mcp) {
+        // Connected with `claude mcp add --scope project`: it lives in .mcp.json, described (maybe) in keys/.
+        const described = path.join(v.root, "keys", `${id}.json`);
+        it.iconPath = new vscode.ThemeIcon("plug");
+        it.description = `mcp · ${t.mcp.at}`;
+        it.command = open(fs.existsSync(described) ? described : path.join(v.root, ".mcp.json"));
+        it.tooltip = `MCP server (${t.mcp.transport}): ${t.mcp.at}\n` +
+          (t.grants ? `Grants: ${t.grants}` : `Say what it can do: \`grants\` in keys/${id}.json`) +
+          (t.expires ? `\nExpires: ${t.expires}` : "");
+      }
       // An output you can look at opens itself; the row's inline button still opens its JSON.
       const url = node.part === "outputs" && outputUrl(v.shape, t);
       if (url) {
@@ -306,52 +324,128 @@ function ago(iso) {
 
 // ---- adding a key ----------------------------------------------------------------------------------------------
 
-// Asks for a key (its name, what it's for, its secret) and hands it to the vessel's engine, `vessel key`, which
-// writes keys/<id>.json and keeps the secret in $VESSEL_DATA/keys/<id>. The secret goes on the engine's stdin, never
-// on its command line, and isn't kept here.
-async function addKey(vessel, done) {
-  const ask = (o) => vscode.window.showInputBox({ ignoreFocusOut: true, ...o });
-  const id = await ask({
-    title: "Add a key (1/5): its name", prompt: "Lowercase, e.g. cloudflare. It becomes keys/<name>.json.",
-    validateInput: s => /^[a-z0-9][a-z0-9_-]*$/.test(s) ? null : "Lowercase letters, digits, '_' or '-'",
-  });
-  if (!id) return;
-  const exists = fs.existsSync(path.join(vessel.root, "keys", `${id}.json`));
-  const service = exists ? "" : await ask({ title: "Add a key (2/5): the service", prompt: "Whose key it is, e.g. Cloudflare", value: cap(id) });
-  if (service === undefined) return;
-  const grants = await ask({ title: `${exists ? "Replace" : "Add"} a key (3/5): what it can do`, prompt: "e.g. Read all resources, all accounts and zones. Empty: keep it as it is / fill it in later." });
-  if (grants === undefined) return;
-  const expires = await ask({ title: `${exists ? "Replace" : "Add"} a key (4/5): when it expires`, prompt: "YYYY-MM-DD, or never. Empty: keep it as it is / fill it in later." });
-  if (expires === undefined) return;
-  const secret = await ask({
-    title: `${exists ? "Replace" : "Add"} a key (5/5): the secret`, password: true,
-    prompt: `Paste the token. It's kept on this machine only (${vessel.name}'s data folder), never in git.`,
-    validateInput: s => s.trim() ? null : "The secret can't be empty",
-  });
-  if (!secret) return;
+// A form, on one screen, for a key: its name, the service, what it can do, when it expires, and its secret. It's
+// handed to the vessel's engine, `vessel key`, which writes keys/<id>.json and keeps the secret in
+// $VESSEL_DATA/keys/<id>. The secret goes on the engine's stdin, never on its command line, and isn't kept here.
+let keyForm = null;
 
-  const args = [path.join(vessel.root, "engine", "vessel"), "key", id, vessel.root];
-  for (const [flag, value] of [["service", service], ["grants", grants], ["expires", expires]]) {
-    if (value) args.push(`--${flag}`, value);
+function addKey(vessel, done) {
+  if (keyForm) return keyForm.reveal();
+  const panel = vscode.window.createWebviewPanel("vessel.addKey", `Add a key · ${vessel.name}`, vscode.ViewColumn.Active,
+    { enableScripts: true, retainContextWhenHidden: true });
+  keyForm = panel;
+  panel.onDidDispose(() => { keyForm = null; });
+  // What's there already, so typing an existing key's name fills in its fields (and says its secret is replaced).
+  const existing = {};
+  for (const [id, k] of Object.entries(vessel.shape.keys)) {
+    if (k.mcp) continue;  // connected in .mcp.json, not a secret this form holds
+    existing[id] = { service: k.service || "", grants: k.grants || "", expires: k.expires || "" };
   }
-  const { spawn } = require("child_process");
-  const run = spawn("python3", args, { cwd: vessel.root });
-  let out = "";
-  run.stdout.on("data", d => out += d); run.stderr.on("data", d => out += d);
-  run.stdin.end(secret + "\n");
-  run.on("close", code => {
-    done();
-    const said = out.trim().replace(/^vessel: /, "");
-    if (code && /invalid choice: 'key'/.test(said)) {
-      return vscode.window.showErrorMessage(`The key wasn't added: ${vessel.name}'s engine is older than adding keys. ` +
-        "Upgrade it from the toolkit: bin/vessel upgrade (with the vessel's folder, or its ssh:// home).");
-    }
-    if (code) return vscode.window.showErrorMessage(`The key wasn't added: ${said}`);
-    vscode.window.showInformationMessage(said.split("\n")[0], "Open key file").then(pick => {
-      if (pick) vscode.commands.executeCommand("vscode.open", vscode.Uri.file(path.join(vessel.root, "keys", `${id}.json`)));
+  panel.webview.html = keyFormHtml(panel.webview, vessel.name, existing);
+  panel.webview.onDidReceiveMessage(m => {
+    if (m.type === "cancel") return panel.dispose();
+    if (m.type !== "save") return;
+    const args = [path.join(vessel.root, "engine", "vessel"), "key", m.id, vessel.root];
+    for (const flag of ["service", "grants", "expires"]) if (m[flag]) args.push(`--${flag}`, m[flag]);
+    const { spawn } = require("child_process");
+    const run = spawn("python3", args, { cwd: vessel.root });
+    let out = "";
+    run.stdout.on("data", d => out += d); run.stderr.on("data", d => out += d);
+    run.stdin.end(m.secret + "\n");
+    const fail = text => panel.webview.postMessage({ type: "error", text });
+    run.on("error", e => fail(e.message));
+    run.on("close", code => {
+      const said = out.trim().replace(/^vessel: /, "");
+      if (code && /invalid choice: 'key'/.test(said)) {
+        return fail(`${vessel.name}'s engine is older than adding keys. Upgrade it from the toolkit: ` +
+          "bin/vessel upgrade (with the vessel's folder, or its ssh:// home).");
+      }
+      if (code) return fail(said);
+      done();
+      panel.dispose();
+      vscode.window.showInformationMessage(said.split("\n")[0], "Open key file").then(pick => {
+        if (pick) vscode.commands.executeCommand("vscode.open", vscode.Uri.file(path.join(vessel.root, "keys", `${m.id}.json`)));
+      });
     });
   });
-  run.on("error", e => vscode.window.showErrorMessage(`The key wasn't added: ${e.message}`));
+}
+
+function keyFormHtml(webview, name, existing) {
+  const nonce = require("crypto").randomBytes(16).toString("base64");
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
+<style nonce="${nonce}">
+  body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground);
+         max-width: 34rem; margin: 2rem auto; padding: 0 1.5rem; }
+  h1 { font-size: 1.3em; font-weight: 600; margin: 0 0 .25rem; }
+  .lead { color: var(--vscode-descriptionForeground); margin: 0 0 1.5rem; }
+  label { display: block; margin: 0 0 1rem; }
+  .name { display: block; font-weight: 600; margin-bottom: .3rem; }
+  .hint { display: block; color: var(--vscode-descriptionForeground); font-size: .92em; margin-top: .3rem; }
+  input { box-sizing: border-box; width: 100%; padding: .4rem .5rem; font: inherit; color: var(--vscode-input-foreground);
+          background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); border-radius: 2px; }
+  input:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  .note { padding: .5rem .7rem; margin: 0 0 1rem; border-left: 3px solid var(--vscode-textLink-foreground);
+          background: var(--vscode-textBlockQuote-background); }
+  .error { padding: .5rem .7rem; margin: 0 0 1rem; border-left: 3px solid var(--vscode-errorForeground);
+           color: var(--vscode-errorForeground); background: var(--vscode-inputValidation-errorBackground); white-space: pre-wrap; }
+  .buttons { display: flex; gap: .5rem; margin-top: 1.5rem; }
+  button { font: inherit; padding: .4rem 1rem; border: none; border-radius: 2px; cursor: pointer;
+           color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
+  button:hover { background: var(--vscode-button-hoverBackground); }
+  button.secondary { color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); }
+  button:disabled { opacity: .6; cursor: default; }
+  [hidden] { display: none; }
+</style></head><body>
+<h1>Add a key to ${esc(name)}</h1>
+<p class="lead">A token or password the vessel can use. Its description goes in <code>keys/</code> (in git); the secret
+stays on this machine only.</p>
+<form id="f" autocomplete="off">
+  <label><span class="name">Name</span>
+    <input id="id" required pattern="[a-z0-9][a-z0-9_\\-]*" placeholder="cloudflare" autofocus>
+    <span class="hint">Lowercase letters, digits, - or _. It becomes <code>keys/&lt;name&gt;.json</code>.</span></label>
+  <p class="note" id="replacing" hidden>There's already a key with this name: saving replaces its secret, and updates
+  the fields below.</p>
+  <label><span class="name">Service</span><input id="service" placeholder="Cloudflare"></label>
+  <label><span class="name">What it can do</span>
+    <input id="grants" placeholder="Read all resources, all accounts and zones"></label>
+  <div class="row">
+    <label><span class="name">Expires</span><input id="expires" placeholder="YYYY-MM-DD, or never"></label>
+    <span></span>
+  </div>
+  <label><span class="name">Secret</span><input id="secret" type="password" required placeholder="Paste the token">
+    <span class="hint">Kept in ${esc(name)}'s data folder on this machine, readable only by its user. Never in git.</span></label>
+  <div class="error" id="error" hidden></div>
+  <div class="buttons"><button id="save" type="submit">Add key</button>
+    <button class="secondary" type="button" id="cancel">Cancel</button></div>
+</form>
+<script nonce="${nonce}">
+  const vscode = acquireVsCodeApi();
+  const existing = ${JSON.stringify(existing).replace(/</g, "\\u003c")};
+  const $ = id => document.getElementById(id);
+  let shown = null;
+  $("id").addEventListener("input", () => {
+    const k = existing[$("id").value.trim()];
+    $("replacing").hidden = !k;
+    $("save").textContent = k ? "Replace secret" : "Add key";
+    if (k && shown !== $("id").value) { for (const f of ["service", "grants", "expires"]) $(f).value = k[f]; }
+    shown = k ? $("id").value : null;
+  });
+  $("cancel").addEventListener("click", () => vscode.postMessage({ type: "cancel" }));
+  $("f").addEventListener("submit", e => {
+    e.preventDefault();
+    $("error").hidden = true;
+    $("save").disabled = true;
+    vscode.postMessage({ type: "save", id: $("id").value.trim(), service: $("service").value.trim(),
+      grants: $("grants").value.trim(), expires: $("expires").value.trim(), secret: $("secret").value.trim() });
+  });
+  window.addEventListener("message", e => {
+    if (e.data.type !== "error") return;
+    $("error").textContent = e.data.text; $("error").hidden = false; $("save").disabled = false;
+  });
+</script></body></html>`;
 }
 
 // ---- wiring ----------------------------------------------------------------------------------------------------

@@ -359,6 +359,13 @@ def ssh_drift(identity, authorized_keys):
 # --- check -------------------------------------------------------------------------------------------------------
 
 SECRETISH = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|^[A-Za-z0-9_\-+/=]{40,}$")
+TOKENISH = re.compile(r"[A-Za-z0-9_\-+=]{32,}")
+
+
+def tokenish(s):
+    """A long run of letters mixed with digits anywhere in s (a header, a URL), ${VAR} references aside."""
+    return any(re.search(r"\d", m) and re.search(r"[A-Za-z]", m)
+               for m in TOKENISH.findall(re.sub(r"\$\{[^}]*\}", "", s)))
 
 
 def find_root(start):
@@ -406,7 +413,33 @@ def load_shape(root):
                 shape[part][f.stem] = json.loads(f.read_text())
             except json.JSONDecodeError as e:
                 problems.append(f"{part}/{f.stem}: isn't valid JSON: {e}")
+    servers, problem = mcp_servers(root)
+    if problem:
+        problems.append(problem)
+    for name, key in servers.items():
+        shape["keys"][name] = {**key, **shape["keys"].get(name, {}), "mcp": key["mcp"]}
     return identity, shape, problems
+
+
+def mcp_servers(root):
+    """The MCP servers connected in the vessel's .mcp.json (`claude mcp add --scope project …`), as keys.
+    .mcp.json is the source of truth: a keys/<name>.json beside it only adds a description (grants, expires, note).
+    Returns ({name: key}, problem or None)."""
+    f = root / ".mcp.json"
+    if not f.is_file():
+        return {}, None
+    try:
+        servers = json.loads(f.read_text()).get("mcpServers") or {}
+    except (json.JSONDecodeError, AttributeError) as e:
+        return {}, f".mcp.json: isn't valid JSON: {e}"
+    keys = {}
+    for name, s in servers.items():
+        s = s if isinstance(s, dict) else {}
+        where = s.get("url") or " ".join([s.get("command") or "", *map(str, s.get("args") or [])]).strip()
+        keys[name] = {"kind": "mcp", "service": name, "secret": "Claude's own store, if it signs in",
+                      "mcp": {"transport": s.get("type") or ("stdio" if s.get("command") else "http"),
+                              "at": where, "config": s}}
+    return keys, None
 
 
 def readers_ok(access):
@@ -457,10 +490,24 @@ def check(identity, shape):
 
     for part, things in shape.items():
         for id_, t in things.items():
+            described = {k: v for k, v in t.items() if k != "mcp"}
             if not t.get("kind"):
                 problems.append(f"{part}/{id_}: no `kind`")
-            if any(SECRETISH.search(s) for s in strings(t)):
+            if any(SECRETISH.search(s) for s in strings(described)):
                 problems.append(f"{part}/{id_}: something that looks like a secret (rule 3)")
+
+    undescribed = []
+    # MCP servers: .mcp.json is in git, so a token pasted into a header or env goes with it. Claude fills in
+    # ${VAR} there from its environment, so that's where a secret goes instead.
+    for id_, k in shape["keys"].items():
+        if "mcp" not in k:
+            continue
+        config = {f: v for f, v in k["mcp"]["config"].items() if f in ("url", "headers", "env", "args")}
+        if any(tokenish(s) for s in strings(config)):
+            problems.append(f".mcp.json: {id_}: something that looks like a secret (rule 3). Put it in the "
+                            "environment and write ${VAR} here instead")
+        if not k.get("grants"):
+            undescribed.append(f"Say what the MCP server `{id_}` lets the vessel do: `grants` in keys/{id_}.json.")
 
     for id_, k in shape["keys"].items():
         if "direction" in k or "holders" in k:
@@ -500,13 +547,13 @@ def check(identity, shape):
         todos.append("Publish your first output in outputs/, with its `access`.")
     elif not any(i.get("kind") in ("mail", "mail-forward") for i in shape["inputs"].values()):
         todos.append("Forward email to the vessel: a `mail` input.")
-    return problems, todos
+    return problems, todos + undescribed
 
 
 def located(problem):
     """`inputs/feed: msg` → `inputs/feed.json: msg`, so editors can link each problem to its file."""
     where, _, msg = problem.partition(": ")
-    path = "identity.json" if where == "identity.json" else f"{where}.json"
+    path = where if where.endswith(".json") else f"{where}.json"
     return f"{path}: {msg}"
 
 

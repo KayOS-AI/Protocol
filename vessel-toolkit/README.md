@@ -1,8 +1,10 @@
 # vessel-toolkit
 
-Make KayOS vessels: a folder with an `identity.json` and four folders beside it (the shape, per [the protocol](../RFC-1.md)). `template/` is the structure, and `bin/vessel` is a CLI  for generating new ones / updating existing ones. 
+This is a reference implementation that bootstraps a Vessel compatible with the KayOS Protocol (see [RFC-1.md](../RFC-1.md)). 
 
-`vscode/` contains a VS Code extension that acts as a simple UI for interacting with a given vessel (whether it's running locally or on a remote server). 
+- `template/` is the folder structure 
+- `bin/vessel/` is a CLI for setting one up 
+- `vscode/` is a VS Code extension that acts as a simple UI for interacting with a vessel. 
 
 ```sh
 bin/vessel new omar-kayos.json               # the identity file is the seed 
