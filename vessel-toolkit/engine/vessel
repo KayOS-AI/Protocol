@@ -1,0 +1,11 @@
+#!/usr/bin/env -S python3 -I
+"""vessel: the engine's entry point. The engine itself is in core/, one module per part; `vessel --help` says
+what it does."""
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True   # no __pycache__ in the vessel's folder (and in its git)
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I leaves the script's own folder off the path
+from core.cli import main
+
+main()

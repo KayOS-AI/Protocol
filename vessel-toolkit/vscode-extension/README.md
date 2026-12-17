@@ -31,7 +31,7 @@ with no dependencies and no build step.
 Link this folder into VS Code's extensions, then reload VS Code (⇧⌘P → "Developer: Reload Window"):
 
 ```sh
-ln -s ~/Workspace/Protocol/vessel-toolkit/vscode ~/.vscode/extensions/kayos.vessel-0.0.1
+ln -s ~/Workspace/Protocol/vessel-toolkit/vscode-extension ~/.vscode/extensions/kayos.vessel-0.0.1
 ```
 
 It's a link, so when `extension.js` or `package.json` changes, the extension notices and offers **Reload** to run the

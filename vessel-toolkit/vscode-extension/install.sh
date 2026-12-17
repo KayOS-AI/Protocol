@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Install this extension where VS Code will load it, until it's published.
 #
-#   vscode/install.sh                          here: link it into ~/.vscode/extensions (once; edits show on reload)
-#   vscode/install.sh ssh://user@host [...]    on each server: copy it into ~/.vscode-server/extensions, replacing
+#   vscode-extension/install.sh                here: link it into ~/.vscode/extensions (once; edits show on reload)
+#   vscode-extension/install.sh ssh://… [...]  on each server: copy it into ~/.vscode-server/extensions, replacing
 #                                              the copy there (a vessel's `home` works too: its folder is ignored)
 #
 # Then reload the VS Code window (⇧⌘P → "Developer: Reload Window") to run the new version.
@@ -16,6 +16,9 @@ if [ $# -eq 0 ]; then
 	dest="$HOME/.vscode/extensions/$version"
 	if [ -L "$dest" ] && [ "$(readlink "$dest")" = "$here" ]; then
 		echo "here: already linked ($dest → $here)"
+	elif [ -L "$dest" ]; then   # a link to where it used to be (the folder moved): point it here
+		ln -sfn "$here" "$dest"
+		echo "here: relinked $dest → $here"
 	elif [ -e "$dest" ]; then
 		echo "here: $dest exists and isn't a link to $here: move it away first" >&2; exit 1
 	else

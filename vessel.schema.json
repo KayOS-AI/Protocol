@@ -145,7 +145,7 @@
       "type": "object",
       "properties": {
         "public-key": {
-          "description": "An SSH key that can log in: the key type and the key, from the .pub file, without the comment at the end.",
+          "description": "A public key that can log in: over SSH, or, for a security key (an sk- key) registered with one of the vessel's sites, in the browser. The key type and the key, as in a .pub file, without the comment at the end.",
           "type": "string",
           "pattern": "^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+|sk-ssh-ed25519@openssh\\.com|sk-ecdsa-sha2-nistp256@openssh\\.com) [A-Za-z0-9+/]+={0,3}$"
         },
@@ -241,7 +241,7 @@
           }
         },
         "run": {
-          "description": "What it runs: a path in the vessel's folder, e.g. code/digest.py. For a loop on cron: a command, run in the vessel's folder.",
+          "description": "What it runs: a path in the vessel's folder, e.g. engine/digest.py. For a loop on cron: a command, run in the vessel's folder.",
           "type": "string",
           "minLength": 1
         },

@@ -372,8 +372,8 @@ function addKey(vessel, done) {
     run.on("close", code => {
       const said = out.trim().replace(/^vessel: /, "");
       if (code && /invalid choice: 'key'/.test(said)) {
-        return fail(`${vessel.name}'s engine is older than adding keys. Upgrade it from the toolkit: ` +
-          "bin/vessel upgrade (with the vessel's folder, or its ssh:// home).");
+        return fail(`${vessel.name}'s engine is older than adding keys. Bring in a newer one: copy engine/ ` +
+          "from a fresh vessel (vessel new), and commit it.");
       }
       if (code) return fail(said);
       done();

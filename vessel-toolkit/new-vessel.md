@@ -19,7 +19,7 @@ Example:
 2. Generate a vessel from that spec:
 
 ```bash
-./vessel-toolkit/bin/vessel new seed-file.json
+./vessel-toolkit/engine/vessel new seed-file.json
 ```
 
 3. Run your preferred engine or use the included reference here.
@@ -35,7 +35,7 @@ python3 engine/vessel on
 Install the VS Code extension:
 
 ```bash
-./vessel-toolkit/vscode/install.sh
+./vessel-toolkit/vscode-extension/install.sh
 ```
 
 Then open the folder in VS Code.
@@ -94,7 +94,7 @@ apt-get update && apt-get install -y git python3 python3-jsonschema cron
 2. Generate a vessel from that file:
 
 ```bash
-./vessel-toolkit/bin/vessel new remote-seed-file.json
+./vessel-toolkit/engine/vessel new remote-seed-file.json
 ```
 
 3. Run your preferred engine, or use the included reference here.
@@ -118,7 +118,7 @@ ssh root@kayos.prosocialengineering.org 'bash /home/omar/vessel/engine/starter-u
 Install the VS Code extension on the server:
 
 ```bash
-./vessel-toolkit/vscode/install.sh ssh://omar@kayos.prosocialengineering.org
+./vessel-toolkit/vscode-extension/install.sh ssh://omar@kayos.prosocialengineering.org
 ```
 
 Then open the vessel's folder on the server, with Remote-SSH:

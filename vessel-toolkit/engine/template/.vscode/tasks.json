@@ -2,8 +2,8 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "Check vessel",
-      "detail": "Is the shape sound, and what's next? Problems go to the Problems panel.",
+      "label": "Vessel Status",
+      "detail": "Check what's reflected in the vessel JSON vs what's running.",
       "type": "shell",
       "command": "python3 \"${workspaceFolder}/engine/vessel\" check",
       "group": { "kind": "build", "isDefault": true },
