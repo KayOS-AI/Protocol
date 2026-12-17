@@ -1,0 +1,328 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vessel.json",
+  "description": "The full shape of a KayOS vessel.",
+  "type": "object",
+  "required": [
+    "version",
+    "did"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "description": "Where this file's schema is, for editors and other tools.",
+      "type": "string"
+    },
+    "version": {
+      "description": "The version of vessel.json this file follows.",
+      "const": "0.1"
+    },
+    "did": {
+      "description": "The vessel's identity: a W3C Decentralized Identifier, of any method (did:web, did:dfos, …). A vessel that publishes its identity nowhere can use a did:local, which `vessel new` makes when the seed has none.",
+      "type": "string",
+      "pattern": "^did:[a-z0-9]+:(([A-Za-z0-9._-]|%[0-9A-Fa-f]{2})*:)*([A-Za-z0-9._-]|%[0-9A-Fa-f]{2})+$"
+    },
+    "name": {
+      "description": "What people call the vessel. Only for display: its identity is its `did`.",
+      "type": "string",
+      "minLength": 1
+    },
+    "metadata": {
+      "description": "Any additional metadata/notes can be stored here.",
+      "type": "object"
+    },
+    "home": {
+      "description": "Where the vessel runs: ssh://user@host, optionally with a folder (ssh://user@host/~/folder). The folder defaults to ~/vessel. Without a home, it runs where its folder is.",
+      "type": "string",
+      "pattern": "^ssh://[A-Za-z0-9._-]+@[A-Za-z0-9.:_-]+(/[A-Za-z0-9._/~-]*)?$"
+    },
+    "owners": {
+      "description": "Everyone who can act on the vessel: run anything, read its private data, or replace its software, by any route.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/owner"
+      }
+    },
+    "keys": {
+      "description": "What the vessel has access to: tokens, accounts, passwords it holds. By id.",
+      "$ref": "#/$defs/section",
+      "additionalProperties": {
+        "$ref": "#/$defs/key"
+      }
+    },
+    "inputs": {
+      "description": "What flows into the vessel, and where it comes from. By id.",
+      "$ref": "#/$defs/section",
+      "additionalProperties": {
+        "$ref": "#/$defs/input"
+      }
+    },
+    "loops": {
+      "description": "The recurring processes the vessel runs. By id.",
+      "$ref": "#/$defs/section",
+      "additionalProperties": {
+        "$ref": "#/$defs/loop"
+      }
+    },
+    "outputs": {
+      "description": "What the vessel publishes, and who can access it. By id.",
+      "$ref": "#/$defs/section",
+      "additionalProperties": {
+        "$ref": "#/$defs/output"
+      }
+    }
+  },
+  "$defs": {
+    "section": {
+      "type": "object",
+      "propertyNames": {
+        "description": "An id: lowercase letters, digits, '_' or '-'.",
+        "pattern": "^[a-z0-9][a-z0-9_-]*$"
+      }
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "stores": {
+      "description": "What this keeps in the vessel's data folder: a path in $VESSEL_DATA, or a list of them. Anything there that no item stores is drift.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/data-path"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/data-path"
+          }
+        }
+      ]
+    },
+    "data-path": {
+      "type": "string",
+      "pattern": "^\\$VESSEL_DATA/"
+    },
+    "owner": {
+      "type": "object",
+      "required": [
+        "name",
+        "type",
+        "contact"
+      ],
+      "properties": {
+        "name": {
+          "description": "Who they are.",
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "description": "A person or a company.",
+          "enum": [
+            "person",
+            "company"
+          ]
+        },
+        "contact": {
+          "description": "How to reach them.",
+          "type": "string",
+          "minLength": 1
+        },
+        "entry": {
+          "description": "Their ways in: every route by which they can act on the vessel.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/entry"
+          }
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "entry": {
+      "description": "A way in: any route by which they can act on the vessel (a device, a hosting account, an SSH key, …), described in whatever fields say what it is. One with a `public-key` is an SSH key, and the engine checks the machine's logins against it.",
+      "type": "object",
+      "properties": {
+        "public-key": {
+          "description": "An SSH key that can log in: the key type and the key, from the .pub file, without the comment at the end.",
+          "type": "string",
+          "pattern": "^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+|sk-ssh-ed25519@openssh\\.com|sk-ecdsa-sha2-nistp256@openssh\\.com) [A-Za-z0-9+/]+={0,3}$"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "key": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "description": "What it's a key to.",
+          "type": "string"
+        },
+        "account": {
+          "type": "string"
+        },
+        "grants": {
+          "description": "What it lets the vessel do.",
+          "type": "string"
+        },
+        "expires": {
+          "description": "When it expires: YYYY-MM-DD, or never.",
+          "type": "string"
+        },
+        "secret": {
+          "description": "Where the secret lives: never the secret itself.",
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "input": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "description": "The key the vessel uses to get it: an id in `keys`.",
+          "$ref": "#/$defs/id"
+        },
+        "stores": {
+          "$ref": "#/$defs/stores"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "loop": {
+      "type": "object",
+      "required": [
+        "trigger",
+        "run"
+      ],
+      "properties": {
+        "trigger": {
+          "description": "When it runs.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "properties": {
+            "every": {
+              "description": "On a schedule: a duration like 30s, 10m, 1h, 1d or 1h30m.",
+              "type": "string",
+              "pattern": "^\\s*([0-9]+\\s*(sec|min|s|m|h|d)?\\s*)+$"
+            },
+            "file-appears": {
+              "description": "When a file matching this pattern exists.",
+              "type": "string"
+            },
+            "changes": {
+              "description": "When any of these files changes.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "always": {
+              "description": "Kept running.",
+              "const": true
+            }
+          }
+        },
+        "run": {
+          "description": "What it runs: a path in the vessel's folder, e.g. code/digest.py. For a loop on cron: a command, run in the vessel's folder.",
+          "type": "string",
+          "minLength": 1
+        },
+        "runs-on": {
+          "description": "What runs it. \"server\" (the default): the engine, on the vessel's home. \"cron\": the machine's cron, set up when the vessel is turned on; its trigger is `every`, in whole minutes. Anything else: somewhere outside the vessel, listed and not run.",
+          "type": "string"
+        },
+        "reads": {
+          "description": "What it reads: ids in `inputs` or `keys`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "writes": {
+          "description": "What it writes: ids in `outputs` or `inputs`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "stores": {
+          "$ref": "#/$defs/stores"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "output": {
+      "type": "object",
+      "required": [
+        "access"
+      ],
+      "properties": {
+        "access": {
+          "description": "Who can read it: \"public\", or {\"people\": […], \"domains\": […], \"vessels\": […]}.",
+          "oneOf": [
+            {
+              "const": "public"
+            },
+            {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "people": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "domains": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "vessels": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "url": {
+          "description": "Where it's published on the web, if it is. The vessel's DID document lists each output's url, so its DID is how others find what it publishes. For the status page (the output with `serve`): an https:// URL, which starter-ui.sh serves from this machine.",
+          "type": "string",
+          "format": "uri",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:"
+        },
+        "stores": {
+          "$ref": "#/$defs/stores"
+        },
+        "note": {
+          "type": "string"
+        },
+        "serve": {
+          "description": "Where the engine serves this vessel's status page, host:port: a page saying whether the vessel is on, answered only while the engine runs. An output without `serve` is published some other way.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -8,7 +8,7 @@
   "engines": { "vscode": "^1.90.0" },
   "categories": ["Other"],
   "extensionKind": ["workspace"],
-  "activationEvents": ["workspaceContains:identity.json", "workspaceContains:*/identity.json", "onStartupFinished"],
+  "activationEvents": ["workspaceContains:vessel.json", "workspaceContains:*/vessel.json", "onStartupFinished"],
   "main": "./extension.js",
   "contributes": {
     "configuration": {

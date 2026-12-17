@@ -1,9 +1,8 @@
 {
+  "version": "0.1",
   "name": "kayos.prosocialengineering.org",
-  "addresses": [
-    "https://kayos.prosocialengineering.org"
-  ],
-  "home": "ssh://omar@kayos.prosocialengineering.org",
+  "did": "did:web:kayos.prosocialengineering.org",
+  "home": "ssh://omar@kayos.prosocialengineering.org/~/vessel",
   "owners": [
     {
       "name": "Prosocial Eng LLC",
@@ -11,7 +10,6 @@
       "contact": "omar@prosocialengineering.org",
       "entry": [
         {
-          "kind": "ssh-key",
           "public-key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ50gQ50HycpaMx8gT9EcMG12vswHL9/UnfceWxIqj4N",
           "note": "Omar's key"
         }
@@ -23,9 +21,7 @@
       "contact": "david@kayos.ai",
       "entry": [
         {
-          "kind": "hosting-account",
-          "issuer": "DigitalOcean",
-          "note": "Owns the droplet: console, root password reset, rebuild."
+            "note": "DigitalOcean account that owns the droplet: console, root password reset, rebuild."
         }
       ]
     }

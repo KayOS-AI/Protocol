@@ -20,7 +20,7 @@ A vessel does NOT need to BE the source of truth, it needs exhaustively point to
 
 > Example: a bakery has a website and an Instagram. They post their holiday hours on Instagram, but people who visit the website don't see it. The Vessel would solve this by picking one source of truth and wiring the other one up to automatically reflect it. The actual operation of this wiring need not be through the Vessel itself, it can be through a third party like a Zapier connection, but the Vessel will show what is connected to what, and how to change it.
 
-Being as dependency free as possible is an aspiration goal, at minimum all dependencies must be known by the operator. 
+Being as portable & dependency free as possible is an aspiration goal, at minimum all dependencies must be known by the operator. 
 
 A Vessel may be a private server on the internet, or it may be your laptop or phone. It may even be a web application. The common thread is that it acts as your cockpit, and you must be able to control who gets access to what, and SEE who is getting access (nothing can leave without you being aware that it left).
 
@@ -33,6 +33,7 @@ All Vessels have the following components:
 - **Inputs** - what data flows in & where it comes from
 - **Outputs** - what is published (public access or requiring authentication)
 - **Loops** - recurring internal processes that operate on any of the resource this Vessel controls
+- A **heartbeat** - a basic measure of activity (visibile to whoever the owners decide)
 
 ### Actions that Vessels can take
 

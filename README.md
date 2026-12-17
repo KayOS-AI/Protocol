@@ -21,3 +21,4 @@ See [vessel-toolkit/new-vessel.md](vessel-toolkit/new-vessel.md) for a helper to
 - [Twitter Community Archive](https://www.community-archive.org/) is an example of one Vessel that forms a community mind.
 - Obsidian's [interoperable.md](https://interoperable.md/) manifesto.
     - See also, Dave Winer's [markdown web](https://rsdoiel.github.io/blog/2026/11/22/The_Markdown_Web.html)
+- [Semantic Desktop](https://github.com/vladistan/semantic-desktop), a computing paradigm that applies Semantic Web technologies (like RDF) to a personal computer, transforming isolated files, emails, contacts, and tasks into a single interconnected personal knowledge graph.

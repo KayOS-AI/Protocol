@@ -1,0 +1,24 @@
+{
+  "$schema": "./engine/vessel.schema.json",
+  "version": "0.1",
+  "owners": [],
+  "keys": {},
+  "inputs": {},
+  "loops": {
+    "keep-alive": {
+      "trigger": {
+        "every": "1m"
+      },
+      "run": "python3 -I engine/vessel run",
+      "runs-on": "cron",
+      "note": "Starts the engine if it isn't running, so the vessel stays on after a crash or a reboot. `vessel on` puts it in cron; `vessel off` takes it out."
+    }
+  },
+  "outputs": {
+    "status": {
+      "access": "public",
+      "serve": "127.0.0.1:8740",
+      "note": "Basic status page served over a local http server"
+    }
+  }
+}

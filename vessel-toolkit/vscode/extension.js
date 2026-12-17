@@ -1,11 +1,11 @@
 // The Vessel extension: a basic UI for a KayOS vessel. Plain JavaScript, no dependencies, no build step.
 //
-// It finds the vessel (a folder with an identity.json at its top) at the `vessel.path` setting, else at the top of
+// It finds the vessel (a folder with a vessel.json at its top) at the `vessel.path` setting, else at the top of
 // an open folder, else one level down (so with your home folder open, ~/vessel is found). It shows:
 //   - in the status bar: the vessel's name with a dot that blinks on each heartbeat; STUCK or OFF only when it's
 //     not alive. Asked of the vessel's status page every second;
 //   - in the Vessel sidebar, two views: Shape, what the vessel is (owners, keys, inputs, loops, outputs,
-//     each loop's last run; click to open its file), and Actions, what you can do (the tasks in its .vscode/tasks.json;
+//     each loop's last run and what it stores; click to open it in vessel.json), and Actions, what you can do (the tasks in its .vscode/tasks.json;
 //     click one to run it).
 // It runs where the vessel's files are (extensionKind "workspace"): on your machine for a local vessel, on the
 // server through Remote-SSH. An answer only counts if it names this vessel (see statusPages).
@@ -20,7 +20,7 @@ function readJSON(file) {
   try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; }
 }
 
-const isVessel = dir => fs.existsSync(path.join(dir, "identity.json"));
+const isVessel = dir => fs.existsSync(path.join(dir, "vessel.json"));
 
 // Where the vessel is: the `vessel.path` setting if set (~ means the home folder of the machine the files are on),
 // else an open folder that is one, else the first folder one level down that is one.
@@ -62,57 +62,75 @@ function readJSONC(file) {
   try { return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1")); } catch { return null; }
 }
 
+// The whole shape is one file, vessel.json: `owners` is a list, and the other sections (keys, inputs, loops,
+// outputs) are objects of items by id. A section that isn't shows as empty here; `check` says what's wrong with it.
 function loadShape(root) {
-  const identity = readJSON(path.join(root, "identity.json")) || {};
+  const doc = readJSON(path.join(root, "vessel.json")) || {};
   const shape = {};
+  shape.owners = Array.isArray(doc.owners) ? doc.owners.filter(o => o && typeof o === "object") : [];
   for (const part of PARTS) {
-    const dir = path.join(root, part);
-    shape[part] = {};
-    let files = [];
-    try { files = fs.readdirSync(dir).filter(f => f.endsWith(".json")).sort(); } catch {}
-    for (const f of files) shape[part][f.slice(0, -5)] = readJSON(path.join(dir, f)) || {};
+    const items = doc[part];
+    shape[part] = items && typeof items === "object" && !Array.isArray(items) ? items : {};
   }
-  // MCP servers connected in .mcp.json are keys too, as the engine reads them: .mcp.json is the truth, and a
-  // keys/<name>.json beside it only describes the server (grants, expires, note).
-  const servers = (readJSON(path.join(root, ".mcp.json")) || {}).mcpServers || {};
-  for (const [name, s] of Object.entries(servers)) {
-    const at = s.url || [s.command, ...(s.args || [])].filter(Boolean).join(" ");
-    shape.keys[name] = { kind: "mcp", service: name, ...shape.keys[name],
-                         mcp: { transport: s.type || (s.command ? "stdio" : "http"), at } };
-  }
-  return { identity, shape, name: identity.name || path.basename(root) };
+  // `name` is what people see; `did` is who it is: the engine keeps its state here under the DID, percent-encoded
+  // (`local`), and its status page is told apart from another vessel's by it.
+  const did = typeof doc.did === "string" ? doc.did : null;
+  return { doc, shape, name: doc.name || path.basename(root), did, local: did && encodeURIComponent(did) };
+}
+
+// Open vessel.json at an item: inside its section (as `vessel` writes the file: two spaces for a section, four for an
+// item), the line of `"<id>":`, or for an owner (a list, so no ids) the line of its `"name"`; else the section,
+// else the top.
+function openAt(root, section, id, owner) {
+  const file = path.join(root, "vessel.json");
+  let line = 0;
+  try {
+    const lines = fs.readFileSync(file, "utf8").split("\n");
+    const start = lines.findIndex(l => l.startsWith(`  "${section}"`));
+    if (start >= 0) {
+      line = start;
+      const end = lines.findIndex((l, i) => i > start && /^  "/.test(l));
+      const mark = owner ? `"name": ${JSON.stringify(owner)}` : null;
+      const at = lines.findIndex((l, i) => i > start && (end < 0 || i < end) &&
+        (mark ? l.trim().startsWith(mark) : l.startsWith(`    ${JSON.stringify(id)}`)));
+      if (at >= 0) line = at;
+    }
+  } catch {}
+  const pos = new vscode.Position(line, 0);
+  return { command: "vscode.open", title: "Open",
+           arguments: [vscode.Uri.file(file), { selection: new vscode.Range(pos, pos) }] };
 }
 
 // What the engine last wrote about itself (loops' last runs, problems, drift).
 function engineReport(name) {
+  if (!name) return null;
   return readJSON(path.join(os.homedir(), ".local", "state", "vessel", name, "engine.json"));
 }
 
-// Where the status page is served, from the shape's status-page output.
+// Where the status page is served: the `serve` of the output that has one.
 function statusPageAddress(shape) {
   for (const o of Object.values(shape.outputs)) {
-    if (o.kind === "status-page") return o.serve || "127.0.0.1:8740";
+    if (typeof o.serve === "string") return o.serve;
   }
   return null;
 }
 
-// What an output opens when clicked, if it's something to look at: its own `url`; the status page; or, for a
-// `page` output, its `file` as the engine serves it beside the status page (/pages/<file name>). Otherwise null,
-// and clicking opens the output's JSON.
+// What an output opens when clicked, if it's something to look at: its own `url`, or the status page. Otherwise
+// null, and clicking opens it in vessel.json.
 function outputUrl(shape, o) {
   if (typeof o.url === "string" && /^https?:\/\//.test(o.url)) return o.url;
-  if (o.kind === "status-page") return `http://${o.serve || "127.0.0.1:8740"}/`;
-  const at = statusPageAddress(shape);
-  if (o.kind === "page" && typeof o.file === "string" && at) return `http://${at}/pages/${path.basename(o.file)}`;
+  if (typeof o.serve === "string") return `http://${o.serve}/`;
   return null;
 }
 
 // Where this vessel's status page might be: its address on the machine it runs on (which is this one, for a local
-// vessel or through Remote-SSH), then each public https:// address in identity.json.
+// vessel or through Remote-SSH), then its public https:// `url`.
 function statusPages(vessel, at) {
   const pages = [`http://${at}`];
-  for (const a of vessel.identity.addresses || []) {
-    if (a.startsWith("https://")) pages.push(a.replace(/\/+$/, ""));
+  for (const o of Object.values(vessel.shape.outputs)) {
+    if (typeof o.serve === "string" && typeof o.url === "string" && o.url.startsWith("https://")) {
+      pages.push(o.url.replace(/\/+$/, ""));
+    }
   }
   return pages;
 }
@@ -135,13 +153,13 @@ class Pulse {
     const at = statusPageAddress(vessel.shape);
     let s = null;
     this.page = null;
-    // Ask where this vessel might answer: on this machine first, then at its public https:// addresses. Only an
-    // answer that names THIS vessel counts: another vessel on the same port (two vessels, one laptop) doesn't.
+    // Ask where this vessel might answer: on this machine first, then at its status page's public url. Only an
+    // answer that carries THIS vessel's DID counts: another vessel on the same port (two vessels, one laptop) doesn't.
     for (const base of at ? statusPages(vessel, at) : []) {
       try {
         const r = await fetch(`${base}/status.json`, { signal: AbortSignal.timeout(1500), cache: "no-store" });
         const j = r.ok ? await r.json() : null;
-        if (j && j.vessel === vessel.name) { s = j; this.page = base + "/"; break; }
+        if (j && vessel.did && j.did === vessel.did) { s = j; this.page = base + "/"; break; }
       } catch {}
     }
     let state, tip;
@@ -149,12 +167,12 @@ class Pulse {
       const age = s.now - s.beat;
       state = age > 10000 ? "stuck" : "on";
       if (s.beat !== this.lastBeat) { this.lastBeat = s.beat; this.flip = !this.flip; }
-      tip = `${vessel.name}: ${state.toUpperCase()}\nrunning since ${new Date(s.since).toLocaleString()}\n` +
+      tip = `${vessel.name}: ${state.toUpperCase()}\n${vessel.did}\nrunning since ${new Date(s.since).toLocaleString()}\n` +
             `last beat ${(age / 1000).toFixed(1)}s ago · engine ${s.engine || "unrecorded"}\nfrom ${this.page}`;
     } else {
       state = "off";
       tip = at ? `${vessel.name}: OFF (no answer from it at ${statusPages(vessel, at).join(" or ")})`
-               : `${vessel.name}: no status-page output in outputs/, so its state can't be seen`;
+               : `${vessel.name}: no output in vessel.json has \`serve\`, so its state can't be seen`;
     }
     const icon = { on: this.flip ? "$(circle-filled)" : "$(circle-large-filled)", stuck: "$(circle-slash)", off: "$(circle-large-outline)" }[state];
     // Alive is the normal case: just the name and the blinking dot. Only trouble gets a word.
@@ -183,51 +201,49 @@ class Shape {
     const v = this.vessel;
     if (!v) return [];
     if (!node) {
-      const owners = v.identity.owners || [];
-      const groups = [item(`Owners`, owners.length, "person", "owners")];
+      const groups = [item(`Owners`, v.shape.owners.length, "person", "owners")];
       for (const part of PARTS) groups.push(item(cap(part), Object.keys(v.shape[part]).length, ICONS[part], part));
       return groups;
     }
     if (node.part === "owners") {
-      return (v.identity.owners || []).map(o => {
-        const it = new vscode.TreeItem(o.name || "(unnamed)", vscode.TreeItemCollapsibleState.None);
+      return v.shape.owners.map((o, i) => {
+        const it = new vscode.TreeItem(o.name || `owner ${i + 1}`, vscode.TreeItemCollapsibleState.None);
         it.description = `${o.type || ""} · ${(o.entry || []).length} way(s) in`;
         it.iconPath = new vscode.ThemeIcon(o.type === "company" ? "organization" : "account");
-        it.command = open(path.join(v.root, "identity.json"));
-        it.tooltip = (o.entry || []).map(e => `${e.kind}${e.note ? ": " + e.note : ""}`).join("\n");
+        it.command = openAt(v.root, "owners", i, o.name);
+        it.tooltip = (o.entry || []).map(e => e.note || (e["public-key"] ? "SSH key " + e["public-key"].slice(0, 30) + "…" :
+          Object.entries(e).map(([k, x]) => `${k}: ${x}`).join(", "))).join("\n");
         return it;
       });
     }
-    const report = engineReport(v.name);
+    const report = engineReport(v.local);
     return Object.entries(v.shape[node.part]).map(([id, t]) => {
       const it = new vscode.TreeItem(id, vscode.TreeItemCollapsibleState.None);
       it.iconPath = new vscode.ThemeIcon(ICONS[node.part]);
-      it.command = open(path.join(v.root, node.part, `${id}.json`));
-      let desc = t.kind || "no kind";
+      it.command = openAt(v.root, node.part, id);
+      let desc = t.service || (typeof t.serve === "string" ? `status page · ${t.serve}` : "");
       if (node.part === "loops" && report && report.loops && report.loops[id]) {
         const l = report.loops[id];
         desc = l.state + (l["last-start"] ? ` · last ${ago(l["last-start"])}, exit ${l["last-exit"] ?? "…"}` : "");
         if (l.state === "running") it.iconPath = new vscode.ThemeIcon("sync~spin");
         if (l["last-exit"] && l["last-exit"] !== 0) it.iconPath = new vscode.ThemeIcon("error");
       }
-      it.description = desc;
-      it.tooltip = t.label || t.note || id;
-      if (t.mcp) {
-        // Connected with `claude mcp add --scope project`: it lives in .mcp.json, described (maybe) in keys/.
-        const described = path.join(v.root, "keys", `${id}.json`);
-        it.iconPath = new vscode.ThemeIcon("plug");
-        it.description = `mcp · ${t.mcp.at}`;
-        it.command = open(fs.existsSync(described) ? described : path.join(v.root, ".mcp.json"));
-        it.tooltip = `MCP server (${t.mcp.transport}): ${t.mcp.at}\n` +
-          (t.grants ? `Grants: ${t.grants}` : `Say what it can do: \`grants\` in keys/${id}.json`) +
-          (t.expires ? `\nExpires: ${t.expires}` : "");
+      it.tooltip = t.note || id;
+      // What it keeps in the vessel's data folder (its `stores`), as the engine last measured it.
+      const stored = Object.entries((report && report.data) || {}).filter(([, d]) => d.by === `${node.part}.${id}`);
+      if (stored.length && node.part !== "keys") {
+        const files = stored.reduce((n, [, d]) => n + d.files, 0), bytes = stored.reduce((n, [, d]) => n + d.bytes, 0);
+        desc += ` · ${files} file${files === 1 ? "" : "s"}, ${size(bytes)}`;
+        it.tooltip += "\n" + stored.map(([p, d]) => `${p}: ${d.files} file(s), ${size(d.bytes)}` +
+          (d.changed ? `, last changed ${ago(d.changed)}` : "")).join("\n");
       }
+      it.description = desc;
       // An output you can look at opens itself; the row's inline button still opens its JSON.
       const url = node.part === "outputs" && outputUrl(v.shape, t);
       if (url) {
         it.command = { command: "vessel.openUrl", title: "Open", arguments: [url] };
         it.contextValue = "output-link";
-        it.file = path.join(v.root, node.part, `${id}.json`);
+        it.json = openAt(v.root, node.part, id);
         it.tooltip += `\n(click: open ${url})`;
       }
       return it;
@@ -252,7 +268,7 @@ class Tasks {
     if (!this.vessel) return [];
     const add = new vscode.TreeItem("Add a key", vscode.TreeItemCollapsibleState.None);
     add.description = "a token or password the vessel can use";
-    add.tooltip = "Describe it in keys/, and keep its secret on this machine only, never in git\n(click: add one)";
+    add.tooltip = "Describe it in vessel.json, and keep its secret on this machine only, never in git\n(click: add one)";
     add.iconPath = new vscode.ThemeIcon("key");
     add.command = { command: "vessel.addKey", title: "Add a key" };
     return [add, ...(await vesselTasks(this.vessel)).map(task => {
@@ -306,7 +322,7 @@ async function wearLook(vessel) {
 
 const ICONS = { keys: "key", inputs: "arrow-down", loops: "sync", outputs: "arrow-up" };
 const cap = s => s[0].toUpperCase() + s.slice(1);
-const open = file => ({ command: "vscode.open", title: "Open", arguments: [vscode.Uri.file(file)] });
+const size = n => n < 1000 ? `${n} B` : n < 1e6 ? `${(n / 1e3).toFixed(1)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(1)} GB`;
 
 function item(label, count, icon, part) {
   const it = new vscode.TreeItem(label, count ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None);
@@ -325,7 +341,7 @@ function ago(iso) {
 // ---- adding a key ----------------------------------------------------------------------------------------------
 
 // A form, on one screen, for a key: its name, the service, what it can do, when it expires, and its secret. It's
-// handed to the vessel's engine, `vessel key`, which writes keys/<id>.json and keeps the secret in
+// handed to the vessel's engine, `vessel key`, which writes it into vessel.json's keys and keeps the secret in
 // $VESSEL_DATA/keys/<id>. The secret goes on the engine's stdin, never on its command line, and isn't kept here.
 let keyForm = null;
 
@@ -338,7 +354,6 @@ function addKey(vessel, done) {
   // What's there already, so typing an existing key's name fills in its fields (and says its secret is replaced).
   const existing = {};
   for (const [id, k] of Object.entries(vessel.shape.keys)) {
-    if (k.mcp) continue;  // connected in .mcp.json, not a secret this form holds
     existing[id] = { service: k.service || "", grants: k.grants || "", expires: k.expires || "" };
   }
   panel.webview.html = keyFormHtml(panel.webview, vessel.name, existing);
@@ -363,8 +378,8 @@ function addKey(vessel, done) {
       if (code) return fail(said);
       done();
       panel.dispose();
-      vscode.window.showInformationMessage(said.split("\n")[0], "Open key file").then(pick => {
-        if (pick) vscode.commands.executeCommand("vscode.open", vscode.Uri.file(path.join(vessel.root, "keys", `${m.id}.json`)));
+      vscode.window.showInformationMessage(said.split("\n")[0], "Show in vessel.json").then(pick => {
+        if (pick) { const o = openAt(vessel.root, "keys", m.id); vscode.commands.executeCommand(o.command, ...o.arguments); }
       });
     });
   });
@@ -400,12 +415,12 @@ function keyFormHtml(webview, name, existing) {
   [hidden] { display: none; }
 </style></head><body>
 <h1>Add a key to ${esc(name)}</h1>
-<p class="lead">A token or password the vessel can use. Its description goes in <code>keys/</code> (in git); the secret
+<p class="lead">A token or password the vessel can use. Its description goes in <code>vessel.json</code> (in git); the secret
 stays on this machine only.</p>
 <form id="f" autocomplete="off">
   <label><span class="name">Name</span>
     <input id="id" required pattern="[a-z0-9][a-z0-9_\\-]*" placeholder="cloudflare" autofocus>
-    <span class="hint">Lowercase letters, digits, - or _. It becomes <code>keys/&lt;name&gt;.json</code>.</span></label>
+    <span class="hint">Lowercase letters, digits, - or _. It's the key's id in <code>vessel.json</code>.</span></label>
   <p class="note" id="replacing" hidden>There's already a key with this name: saving replaces its secret, and updates
   the fields below.</p>
   <label><span class="name">Service</span><input id="service" placeholder="Cloudflare"></label>
@@ -493,8 +508,8 @@ function activate(context) {
         vscode.env.openExternal(vscode.Uri.parse(url));
       }
     }),
-    vscode.commands.registerCommand("vessel.openFile", node => node && node.file &&
-      vscode.commands.executeCommand("vscode.open", vscode.Uri.file(node.file))),
+    vscode.commands.registerCommand("vessel.openFile", node => node && node.json &&
+      vscode.commands.executeCommand(node.json.command, ...node.json.arguments)),
     vscode.commands.registerCommand("vessel.addKey", () => vessel && addKey(vessel, load)),
     vscode.commands.registerCommand("vessel.check", () => {
       if (!vessel) return;
@@ -508,7 +523,7 @@ function activate(context) {
     }),
     vscode.commands.registerCommand("vessel.openStatusPage", () => {
       const at = vessel && statusPageAddress(vessel.shape);
-      if (!at) return vscode.window.showInformationMessage("This vessel has no status-page output.");
+      if (!at) return vscode.window.showInformationMessage("No output in vessel.json has `serve`: this vessel has no status page.");
       // Its public address if it has one (the same page anyone sees; it says OFF if the engine doesn't answer).
       // Only a vessel without one opens its local page. A local page opened through Remote-SSH would be tunnelled to
       // some port on your machine, which looks like a different vessel.

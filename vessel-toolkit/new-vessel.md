@@ -1,101 +1,128 @@
-# Making a new vessel on a server
+# Spawning a fresh vessel
+
+1. Create a seed file following the vessel schema JSON.
+
+Example:
+
+```json
+{
+  "name": "Omar's KayOS Vessel",
+  "owners": 
+    [{
+      "name": "Omar Shehata",
+      "type": "person",
+      "contact": "omar@kayos.ai"
+  }]
+}
+```
+
+2. Generate a vessel from that spec:
+
+```bash
+./vessel-toolkit/bin/vessel new seed-file.json
+```
+
+3. Run your preferred engine or use the included reference here.
+
+Inside the folder where the vessel was created:
+
+```
+python3 engine/vessel on
+```
+
+4. Pick your preferred UI, or use the included reference here.
+
+Install the VS Code extension:
+
+```bash
+./vessel-toolkit/vscode/install.sh
+```
+
+Then open the folder in VS Code.
+
+----
+
+# Making a new vessel on a remote server
 
 This guide is for creating a vessel on a fresh Ubuntu server you have root access on that you can access via `ssh root@example.org`. The only dependencies are:
 
 ```
-apt-get update && apt-get install -y git python3 cron
+apt-get update && apt-get install -y git python3 python3-jsonschema cron
 ```
 
-## 1. The identity file
-
-A vessel is created from an identity file that describes its owner(s) and where it lives. Here is what an `example.org.json` might look like:
+1. Create the seed file:
 
 ```json
 {
-  "name": "example.org",
-  "addresses": [
-    "https://example.org"
-  ],
-  "home": "ssh://USER@example.org",
+  "version": "0.1",
+  "name": "kayos.prosocialengineering.org",
+  "did": "did:web:kayos.prosocialengineering.org",
+  "home": "ssh://omar@kayos.prosocialengineering.org/~/vessel",
   "owners": [
     {
-      "name": "USER", "type": "person", "contact": "USER@example.org",
-      "entry": [ { "kind": "ssh-key", "public-key": "ssh-ed25519 AAAA…" } ]
+      "name": "Prosocial Eng LLC",
+      "type": "company",
+      "contact": "omar@prosocialengineering.org",
+      "entry": [
+        {
+          "public-key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ50gQ50HycpaMx8gT9EcMG12vswHL9/UnfceWxIqj4N",
+          "note": "Omar's key"
+        }
+      ]
     },
     {
-      "name": "Example Hosting Co.", "type": "company", "contact": "ops@example.com",
-      "entry": [ { "kind": "hosting-account", "issuer": "DigitalOcean" } ]
+      "name": "KayOS Collective, Inc.",
+      "type": "company",
+      "contact": "david@kayos.ai",
+      "entry": [
+        {
+            "note": "DigitalOcean account that owns the droplet: console, root password reset, rebuild."
+        }
+      ]
     }
-  ]
+  ],
+  "outputs": {
+    "status":
+      { "access": "public", 
+      "serve": "127.0.0.1:8740", 
+      "url": "https://kayos.prosocialengineering.org" 
+      }
+  }
 }
 ```
 
-## 2. `vessel new`
+2. Generate a vessel from that file:
 
-```sh
-vessel-toolkit/bin/vessel new example.org.json
+```bash
+./vessel-toolkit/bin/vessel new remote-seed-file.json
 ```
 
-What it does, in order (stopping at the first failure):
+3. Run your preferred engine, or use the included reference here.
 
-1. On the server (`home`), it makes an empty repository at `~/vessel`. It fails if something is already there.
-2. On your machine, it makes the folder `example.org/` next to the identity file: the template, your identity file as
-   `identity.json`, and the engine as `engine/vessel`. Then it makes the first commit.
-3. It pushes that commit to the server. From then on, `git push` is how you change the vessel.
-4. On the server, it runs `engine/vessel on`, which **turns the vessel on**:
-   - It starts the engine, `engine/vessel run`: one process that runs every loop in the shape. It picks up each
-     push within seconds, and restarts itself when a push brings a new engine.
-   - It adds one line to `USER`'s crontab: every minute, start the engine if it isn't running. That keeps the
-     vessel on after a crash or a reboot, with no root needed. See it with `crontab -l`.
-   - It installs a git hook, so every push answers back in your terminal: is the shape sound, and is the vessel
-     ON?
+`vessel new` has already turned the vessel on, on the server: the engine is running there, and cron keeps it
+running. Check on it from the folder `vessel new` made on your machine:
 
-## The engine, ON and OFF
-
-The vessel is **ON** while its engine runs, and **OFF** otherwise. Nothing else decides it.
-
-| Command (in the vessel's folder) | Does |
-|---|---|
-| `python3 engine/vessel on` | turn it on here, and keep it on |
-| `python3 engine/vessel off` | turn it off here: stop the engine and its loops, and remove the cron line |
-| `python3 engine/vessel run` | run the engine in this terminal, so you can watch it (Ctrl-C stops it) |
-| `python3 engine/vessel status` | ON or OFF, each loop's last run, problems, drift |
-
-- **It's self-contained.** The engine needs only python3, plus something that keeps one process alive: cron by
-  default, or a systemd unit, launchd on a Mac, a container, or a terminal tab. It works the same on a droplet, a
-  laptop or a Raspberry Pi.
-- **What it writes,** all under `USER`'s home:
-  - what it's doing: `~/.local/state/vessel/<name>/engine.json`, every few seconds;
-  - each loop's output: `~/.local/state/vessel/<name>/logs/<loop>.log`;
-  - the loops' data: `~/.local/share/vessel/<name>/`, which loops find as `$VESSEL_DATA`.
-- **Moving a vessel** starts with `vessel off` on the old machine.
-
-## 3. Check it
-
-```sh
-cd ~/vessels/example.org
-python3 engine/vessel check      # is the shape sound, and what's next?
-python3 engine/vessel status     # ON or OFF, and each loop's last run (asks the server)
+```bash
+python3 engine/vessel status
 ```
 
-In VS Code, open the folder and press ⇧⌘B. Problems show up in the Problems panel.
+To put its status page and its DID document on the web, run this once as root. The vessel's domain must already
+point at the server:
 
-## 4. The status page
+```bash
+ssh root@kayos.prosocialengineering.org 'bash /home/omar/vessel/engine/starter-ui.sh'
+```
 
-Every new vessel comes with one output, `outputs/status.json`: a public page that says whether the vessel is
-**● ON** or **○ OFF**.
-- **The engine serves it** on `127.0.0.1:8740` while it runs.
-- **To put it on the web,** run this once as root on the server. Your vessel's domain must already point at the
-  server:
-  ```sh
-  ssh root@example.org 'bash /home/USER/vessel/engine/starter-ui.sh'
-  ```
-  It installs Caddy, which gets HTTPS certificates on its own, and serves the page at every `https://` address in
-  `identity.json`.
-- **When the engine doesn't answer, Caddy shows ○ OFF itself.** The page is honest even when the engine is dead.
-- **Run it again** whenever you change the addresses or the status page.
+4. Pick your preferred UI, or use the included reference here.
 
-## Next
+Install the VS Code extension on the server:
 
-`check` lists the next steps: wire up an input, add a loop, add another owner, publish an output. Each one is a
-file in the vessel's folder, committed and pushed.
+```bash
+./vessel-toolkit/vscode/install.sh ssh://omar@kayos.prosocialengineering.org
+```
+
+Then open the vessel's folder on the server, with Remote-SSH:
+
+```bash
+code --remote ssh-remote+omar@kayos.prosocialengineering.org /home/omar/vessel
+```
