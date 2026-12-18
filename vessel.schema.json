@@ -312,7 +312,7 @@
           ]
         },
         "url": {
-          "description": "Where it's published on the web, if it is. The vessel's DID document lists each output's url, so its DID is how others find what it publishes. For the status page (the output with `serve`): an https:// URL, which starter-ui.sh serves from this machine.",
+          "description": "Where it's published on the web, if it is.",
           "type": "string",
           "format": "uri",
           "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:"

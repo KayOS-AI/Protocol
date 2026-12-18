@@ -6,7 +6,7 @@ from .shape import load_shape
 # --- did: the vessel's DID document --------------------------------------------------------------------------------
 #
 # A did:web DID resolves to a DID document served over HTTPS (https://w3c-ccg.github.io/did-method-web/). It's made
-# from vessel.json, so the shape stays the one source: `vessel did` prints it, and starter-ui.sh puts it on the web.
+# from vessel.json, so the shape stays the one source.
 
 B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 

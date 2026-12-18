@@ -48,9 +48,9 @@ def from_an_owner(raw, owners):
 
 
 def cmd_mail_in(a):
-    """The mail server's delivery command (starter-ui.sh puts it in /etc/smtpd.conf): one message on stdin. It exits
-    0 whether it keeps the message or drops it, so a dropped message isn't bounced back to whoever it claims to be
-    from; 75 (try again later) only when it couldn't decide."""
+    """The mail server's delivery command: one message on stdin. It exits 0 whether it keeps the message or drops
+    it, so a dropped message isn't bounced back to whoever it claims to be from; 75 (try again later) only when it
+    couldn't decide."""
     raw = sys.stdin.buffer.read()
     try:
         root = find_root(a.dir)
@@ -85,7 +85,7 @@ def cmd_mail_in(a):
 
 
 def cmd_mail_owners(a):
-    """For starter-ui.sh: each mail input (id, address, folder), then the owners' addresses, one per line."""
+    """Each mail input (id, address, folder), then the owners' addresses, one per line."""
     _, shape, _ = load_shape(find_root(a.dir))
     for id_, (address, folder) in mail_inputs(shape).items():
         print("input", id_, address, folder, sep="\t")

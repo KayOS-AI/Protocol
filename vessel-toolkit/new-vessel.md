@@ -110,7 +110,7 @@ To put its status page and its DID document on the web, run this once as root. T
 point at the server:
 
 ```bash
-ssh root@kayos.prosocialengineering.org 'bash /home/omar/vessel/engine/starter-ui.sh'
+ssh root@kayos.prosocialengineering.org 'bash /home/omar/vessel/engine/setup-starter-ui.sh'
 ```
 
 4. Pick your preferred UI, or use the included reference here.

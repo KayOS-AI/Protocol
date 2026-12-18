@@ -279,7 +279,7 @@ class Engine:
 
     def serve_status_page(self, at):
         """The output with `serve`: a page that says this vessel is ON. Only the living engine serves it, so when
-        the engine stops, the page stops: whatever sits in front of it (Caddy, via starter-ui.sh) then says OFF."""
+        the engine stops, the page stops: whatever sits in front of it then says OFF."""
         if at == self.web_at:
             return
         if self.web:

@@ -88,7 +88,7 @@ SKIP = {"__pycache__", ".DS_Store"}
 
 def engine_files():
     """What `new` puts in a vessel's engine/ when it's made from the toolkit: {path in engine/: (bytes, mode)}.
-    The whole engine folder (the entry point, core/, starter-ui.sh, the template), the schema, and, written into
+    The whole engine folder (the entry point, core/, the template), the schema, and, written into
     core/common.py, the version it came from. A vessel spawned from another gets its parent's engine/ instead."""
     files = {}
     for f in sorted(ENGINE.rglob("*")):

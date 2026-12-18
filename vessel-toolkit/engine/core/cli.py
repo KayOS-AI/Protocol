@@ -48,13 +48,13 @@ The shape alone is enough to rebuild a vessel; the shape and its engine make one
 
   vessel did [DIR] [--where]
       Print the vessel's DID document, made from vessel.json: the owners' Ed25519 SSH keys, and where its outputs
-      are published (each output's `url`). For a did:web, starter-ui.sh serves it where the DID says (--where: host, then path).
+      are published (each output's `url`). For a did:web, setup-starter-ui.sh serves it where the DID says (--where: host, then path).
 
   vessel mail-in <input> [DIR]          (the mail server's, not yours)
       Take one email on stdin, for an input whose `url` is mailto:, and keep it if it's from an owner: its From is
       an owner's `contact` address, and it carries a valid DKIM signature from that address's domain (or a parent
       of it). It's kept as one file in the input's `stores`, a maildir (new/); anything else is dropped, and every
-      message, kept or not, gets a line in ~/.local/state/vessel/<name>/logs/inputs.<input>.log. starter-ui.sh
+      message, kept or not, gets a line in ~/.local/state/vessel/<name>/logs/inputs.<input>.log. setup-starter-ui.sh
       sets up the mail server (OpenSMTPD) to hand it the input's mail.
 
   vessel key <id> [DIR] [--service S] [--account A] [--grants G] [--expires E] [--note N]
@@ -136,7 +136,7 @@ def main():
     mi.add_argument("input", help="the mail input's id")
     mi.add_argument("dir", nargs="?", default=".")
     mi.set_defaults(fn=cmd_mail_in)
-    mo = sub.add_parser("mail-owners", help="(starter-ui.sh's) the mail inputs, and the owners' addresses")
+    mo = sub.add_parser("mail-owners", help="(setup-starter-ui.sh's) the mail inputs, and the owners' addresses")
     mo.add_argument("dir", nargs="?", default=".")
     mo.set_defaults(fn=cmd_mail_owners)
     dd = sub.add_parser("did", help="print the vessel's DID document, made from vessel.json")

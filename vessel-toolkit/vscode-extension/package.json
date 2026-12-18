@@ -23,7 +23,7 @@
       }
     },
     "viewsContainers": {
-      "activitybar": [{ "id": "vessel", "title": "Vessel", "icon": "media/vessel.svg" }]
+      "activitybar": [{ "id": "vessel", "title": "Vessel Engine", "icon": "media/vessel.svg" }]
     },
     "views": {
       "vessel": [

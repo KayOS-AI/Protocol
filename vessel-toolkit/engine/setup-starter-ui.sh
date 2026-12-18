@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# starter-ui.sh: put this vessel on the web (its status page, and, for a did:web, its DID document) and on email. Run it once, as
+# setup-starter-ui.sh: put this vessel on the web (its status page, and, for a did:web, its DID document) and on email. Run it once, as
 # root, on the machine the vessel lives on:
 #
-#   ssh root@HOST 'bash /home/USER/vessel/engine/starter-ui.sh'
+#   ssh root@HOST 'bash /home/USER/vessel/engine/setup-starter-ui.sh'
 #
 # It installs Caddy (which gets HTTPS certificates on its own) and points the status page's `url` (the output with
 # `serve`) at the engine's status page. While the engine runs, it answers: ● ON. When it doesn't,
@@ -20,14 +20,14 @@
 # changing the owners or the mail inputs.
 set -euo pipefail
 
-die() { echo "starter-ui.sh: $*" >&2; exit 1; }
+die() { echo "setup-starter-ui.sh: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "run it as root: ssh root@HOST 'bash $(realpath "$0")'"
 vessel=$(cd "$(dirname "$0")/.." && pwd)
 [[ -f $vessel/vessel.json ]] || die "no vessel.json in $vessel"
 
 # What to serve, from the shape: the vessel's display name, a file name from its DID, the domain of the status page's
 # `url` (the output with `serve`), and where the engine serves the page.
-IFS=$'\t' read -r name slug domains serve < <(python3 -I - "$vessel" <<'EOF'
+IFS=$'\t' read -r name did slug domains serve < <(python3 -I - "$vessel" <<'EOF'
 import html, json, os, re, sys, urllib.parse
 root = sys.argv[1]
 vessel = json.load(open(os.path.join(root, "vessel.json")))
@@ -42,9 +42,12 @@ for o in (vessel.get("outputs") or {}).values():
         if url.startswith("https://") and urllib.parse.urlparse(url).hostname:
             domains.append(urllib.parse.urlparse(url).hostname)
         break
-print(name, slug, ", ".join(d for d in domains if d), serve, sep="\t")
+print(name, vessel.get("did") or root, slug, ", ".join(d for d in domains if d), serve, sep="\t")
 EOF
 )
+# The first line of each file this writes: the vessel it belongs to (by its DID; its folder can move).
+owned="# Belongs to the vessel $did"
+mark="$owned ($vessel). Made from its shape (vessel.json): change that, not this file."
 
 # Mail, from the shape: the mail inputs (id, address, folder) and the owners' addresses.
 inputs=() owners=()
@@ -60,20 +63,19 @@ if ((${#inputs[@]})); then
   [[ $vessel =~ ^[A-Za-z0-9/._-]+$ ]] || die "the mail server can't run the engine from $vessel: give it a path without spaces or quotes"
   user=$(stat -c %U "$vessel")
   conf=/etc/smtpd.conf
-  mark="# Written by $vessel/engine/starter-ui.sh from the vessel's shape. Don't edit: change the shape and run it again."
   fresh=""
   if ! command -v smtpd >/dev/null; then
-    ! command -v sendmail >/dev/null || die "another mail server is installed here (there's a sendmail): starter-ui.sh sets up OpenSMTPD, and won't replace it"
+    ! command -v sendmail >/dev/null || die "another mail server is installed here (there's a sendmail): setup-starter-ui.sh sets up OpenSMTPD, and won't replace it"
     echo "Installing OpenSMTPD…"
     apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends opensmtpd python3-dkim
     fresh=1
   fi
   python3 -I -c 'import dkim' 2>/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends python3-dkim
-  if [[ -f $conf && -z $fresh ]] && [[ $(head -n1 "$conf") != "$mark" ]]; then
-    if grep -q "^# Written by .*/engine/starter-ui.sh" "$conf"; then
-      die "$conf is another vessel's ($(head -n1 "$conf" | sed 's/^# Written by \(.*\)\/engine.*/\1/')): one vessel per machine can have mail"
-    fi
-    die "$conf isn't one starter-ui.sh wrote: move it aside (mv $conf $conf.mine) and run this again"
+  # Whose the config is: its first line names the vessel it belongs to.
+  first=$(head -n1 "$conf" 2>/dev/null || true)
+  if [[ -f $conf && -z $fresh && $first != "$owned "* ]]; then
+    [[ $first != "# Belongs to the vessel "* ]] || die "$conf belongs to another vessel (${first#\# Belongs to the vessel }): one vessel per machine can have mail"
+    die "$conf doesn't belong to a vessel: move it aside (mv $conf $conf.mine) and run this again"
   fi
 
   # The owners: the mail server takes mail only from these (the envelope's sender, at the door). mail-in then
@@ -161,7 +163,7 @@ if [[ -n $did_path ]]; then
 fi
 [[ -z $serve ]] || page_block="	reverse_proxy $serve"
 cat >"$site" <<EOF
-# Written by $vessel/engine/starter-ui.sh from the vessel's shape. Don't edit: change the shape and run it again.
+$mark
 $domains {
 $did_block
 	handle {
