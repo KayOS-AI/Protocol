@@ -22,6 +22,13 @@
         }
       }
     },
+    "icons": {
+      "vessel-heart-0": { "description": "The beating heart, smallest", "default": { "fontPath": "./media/heart.woff", "fontCharacter": "\\E000" } },
+      "vessel-heart-1": { "description": "The beating heart", "default": { "fontPath": "./media/heart.woff", "fontCharacter": "\\E001" } },
+      "vessel-heart-2": { "description": "The beating heart", "default": { "fontPath": "./media/heart.woff", "fontCharacter": "\\E002" } },
+      "vessel-heart-3": { "description": "The beating heart", "default": { "fontPath": "./media/heart.woff", "fontCharacter": "\\E003" } },
+      "vessel-heart-4": { "description": "The beating heart, largest", "default": { "fontPath": "./media/heart.woff", "fontCharacter": "\\E004" } }
+    },
     "viewsContainers": {
       "activitybar": [{ "id": "vessel", "title": "Vessel Engine", "icon": "media/vessel.svg" }]
     },
@@ -35,6 +42,8 @@
       { "command": "vessel.addKey", "title": "Vessel: Add a Key", "icon": "$(add)" },
       { "command": "vessel.check", "title": "Vessel: Check", "icon": "$(checklist)" },
       { "command": "vessel.openStatusPage", "title": "Vessel: Open Status Page", "icon": "$(globe)" },
+      { "command": "vessel.openHeartbeat", "title": "Vessel: Open Heartbeat", "icon": "$(heart)" },
+      { "command": "vessel.openSite", "title": "Vessel: Open Site", "icon": "$(link-external)" },
       { "command": "vessel.refresh", "title": "Vessel: Refresh", "icon": "$(refresh)" },
       { "command": "vessel.openUrl", "title": "Vessel: Open Output" },
       { "command": "vessel.openFile", "title": "Open JSON", "icon": "$(json)" }

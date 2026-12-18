@@ -2,8 +2,8 @@
 //
 // It finds the vessel (a folder with a vessel.json at its top) at the `vessel.path` setting, else at the top of
 // an open folder, else one level down (so with your home folder open, ~/vessel is found). It shows:
-//   - in the status bar: the vessel's name with a dot that blinks on each heartbeat; OFF when it's not alive. Read
-//     every second from the vessel's `heartbeat` (vessel.json);
+//   - in the status bar: the vessel's name with a pink heart that beats while it's alive; OFF when it's not. Read
+//     every second from the vessel's `heartbeat` (vessel.json), whose site a click on the name opens (the heart: the heartbeat itself);
 //   - in the Vessel sidebar, two views: Shape, what the vessel is (owners, keys, inputs, loops, outputs,
 //     each loop's last run and what it stores; click to open it in vessel.json), and Actions, what you can do (the tasks in its .vscode/tasks.json;
 //     click one to run it).
@@ -143,20 +143,38 @@ const HEARTBEAT_FRESH = 15;
 class Pulse {
   constructor(context) {
     this.item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1000);
-    this.item.command = "vessel.openStatusPage";
+    this.item.command = "vessel.openSite";
     this.item.show();
-    this.lastBeat = null;
-    this.flip = false;
-    context.subscriptions.push(this.item);
+    // The heart that beats while it's alive: its own item, just left of the name, so only the heart is pink.
+    this.heart = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1000.001);
+    this.heart.command = "vessel.openHeartbeat";
+    this.heart.color = "#ff4f8b";
+    this.beating = null;
+    context.subscriptions.push(this.item, this.heart, { dispose: () => this.beat(false) });
+  }
+
+  // The heart grows and shrinks, between two of the sizes in media/heart.woff, while the vessel is alive. Only an
+  // animation: it isn't timed by the heartbeats.
+  beat(on) {
+    if (on && !this.beating) {
+      const frames = [4, 1];
+      let i = 0;
+      const next = () => { this.heart.text = `$(vessel-heart-${frames[i++ % frames.length]})`; };
+      next();
+      this.beating = setInterval(next, 2000);
+    } else if (!on && this.beating) {
+      clearInterval(this.beating);
+      this.beating = null;
+    }
   }
 
   async tick(vessel) {
-    if (!vessel) { this.item.hide(); return; }
+    if (!vessel) { this.item.hide(); this.beat(false); this.heart.hide(); return; }
     this.item.show();
     // Its heartbeat, where vessel.json says it is: ON while it's fresh. Only one that names THIS vessel's DID counts
     // (another vessel answering on the same port, two vessels on one laptop, doesn't).
     const url = typeof vessel.doc.heartbeat === "string" ? vessel.doc.heartbeat : null;
-    let beat = null, why = null;
+    let beat = null, why = null, answers = false;
     if (!url) why = "vessel.json has no `heartbeat`, so its state can't be seen";
     else if (!/^https?:\/\//.test(url)) why = `its heartbeat (${url}) isn't on the web, so its state can't be seen from here`;
     else {
@@ -164,26 +182,43 @@ class Pulse {
         const r = await fetch(url, { signal: AbortSignal.timeout(1500), cache: "no-store" });
         const j = r.ok ? await r.json() : null;
         if (j && vessel.did && j.did === vessel.did && Number.isInteger(j.now)) beat = j;
+        else if (j && typeof j === "object" && !("did" in j && "now" in j)) {
+          // It answers, but not as a heartbeat (e.g. a health check): alive, as far as it goes, but unproven.
+          answers = true;
+          const lacks = ["did", "now"].filter(k => !(k in j));
+          why = `${url} answers, but it isn't a heartbeat yet: no ${lacks.map(k => "`" + k + "`").join(" or ")}`;
+        }
         else why = r.ok ? `the heartbeat at ${url} isn't this vessel's` : `no heartbeat at ${url} (${r.status})`;
       } catch { why = `no answer from ${url}`; }
     }
     const age = beat ? Date.now() / 1000 - beat.now : null;
-    const state = beat && age <= HEARTBEAT_FRESH ? "on" : "off";
+    const state = beat && age <= HEARTBEAT_FRESH ? "on" : answers ? "unproven" : "off";
     let tip;
     if (beat) {
-      if (beat.now !== this.lastBeat) { this.lastBeat = beat.now; this.flip = !this.flip; }
       const engine = beat.engine ? [beat.engine.name, beat.engine.version].filter(Boolean).join(" ") : "unrecorded";
       tip = `${vessel.name}: ${state.toUpperCase()}\n${vessel.did}\nlast heartbeat ${Math.max(0, age).toFixed(0)}s ago` +
             (state === "off" ? " (the engine isn't running)" : "") + ` · engine ${engine}\nfrom ${url}`;
     } else {
-      tip = `${vessel.name}: OFF (${why})`;
+      tip = `${vessel.name}: ${answers ? "NO HEARTBEAT" : "OFF"} (${why})`;
     }
-    const icon = state === "on" ? (this.flip ? "$(circle-filled)" : "$(circle-large-filled)") : "$(circle-large-outline)";
-    // Alive is the normal case: just the name and the blinking dot. Only trouble gets a word.
-    this.item.text = state === "on" ? `${icon} ${vessel.name}` : `${icon} ${vessel.name} · ${state.toUpperCase()}`;
-    // ON wears the vessel's own colours; only OFF stands out, in the theme's error colour.
-    this.item.backgroundColor = state === "off" ? new vscode.ThemeColor("statusBarItem.errorBackground") : undefined;
-    this.item.tooltip = tip + "\n(click: open the status page)";
+    // Alive is the normal case: a heart that beats and the name.
+    // Only trouble gets a word.
+    if (state === "on") {
+      this.beat(true);
+      this.heart.tooltip = tip + "\n(click: open the heartbeat)";
+      this.heart.show();
+      this.item.text = vessel.name;
+    } else {
+      this.beat(false);
+      this.heart.hide();
+      const icon = state === "unproven" ? "$(circle-slash)" : "$(circle-large-outline)";
+      this.item.text = `${icon} ${vessel.name} · ${state === "unproven" ? "NO HEARTBEAT" : "OFF"}`;
+    }
+    // ON wears the vessel's own colours; only trouble stands out: OFF in the theme's error colour, an answer that
+    // isn't a heartbeat in its warning colour.
+    this.item.backgroundColor = state === "off" ? new vscode.ThemeColor("statusBarItem.errorBackground") :
+                                state === "unproven" ? new vscode.ThemeColor("statusBarItem.warningBackground") : undefined;
+    this.item.tooltip = tip + "\n(click: open its site)";
   }
 }
 
@@ -523,6 +558,20 @@ function activate(context) {
     vscode.commands.registerCommand("vessel.runTask", async name => {
       const task = (await vesselTasks(vessel)).find(t => t.name === name);
       if (task) vscode.tasks.executeTask(task);
+    }),
+    // The status bar: the heart opens the heartbeat itself, at the URL vessel.json gives (what the state is read
+    // from); the name opens the site that heartbeat is on, where you sign in.
+    vscode.commands.registerCommand("vessel.openHeartbeat", () => {
+      const url = vessel && typeof vessel.doc.heartbeat === "string" ? vessel.doc.heartbeat : null;
+      if (!url) return vscode.window.showInformationMessage("vessel.json has no `heartbeat`.");
+      vscode.env.openExternal(vscode.Uri.parse(url));
+    }),
+    vscode.commands.registerCommand("vessel.openSite", () => {
+      const url = vessel && typeof vessel.doc.heartbeat === "string" ? vessel.doc.heartbeat : null;
+      let site = null;
+      try { site = new URL(url).origin; } catch { }
+      if (!site || site === "null") return vscode.window.showInformationMessage("vessel.json has no web `heartbeat`, so its site isn't known.");
+      vscode.env.openExternal(vscode.Uri.parse(site + "/"));
     }),
     vscode.commands.registerCommand("vessel.openStatusPage", () => {
       const at = vessel && statusPageAddress(vessel.shape);
