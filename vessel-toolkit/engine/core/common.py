@@ -72,9 +72,9 @@ def server_of(identity, name):
     if not m:
         return None
     path = (m.group(2) or "").rstrip("/")
-    if path in ("", "/~"):
+    if not path:
         return m.group(1), "~/vessel"
-    return m.group(1), path[1:] if path.startswith("/~/") else path     # /~/x → ~/x; /srv/x stays absolute
+    return m.group(1), path[1:] if path == "/~" or path.startswith("/~/") else path   # /~ → ~; /~/x → ~/x; /srv/x stays
 
 
 PUBLIC_KEY = re.compile(r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp\d+|sk-ssh-ed25519@openssh\.com|"
