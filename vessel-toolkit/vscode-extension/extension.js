@@ -309,7 +309,17 @@ class Tasks {
     add.tooltip = "Describe it in vessel.json, and keep its secret on this machine only, never in git\n(click: add one)";
     add.iconPath = new vscode.ThemeIcon("key");
     add.command = { command: "vessel.addKey", title: "Add a key" };
-    return [add, ...(await vesselTasks(this.vessel)).map(task => {
+    const seed = new vscode.TreeItem("Generate a seed", vscode.TreeItemCollapsibleState.None);
+    seed.description = "what a new vessel starts from";
+    seed.tooltip = "A small vessel.json a new vessel starts from: just a name, where you say\n(click: write one)";
+    seed.iconPath = new vscode.ThemeIcon("new-file");
+    seed.command = { command: "vessel.generateSeed", title: "Generate a seed" };
+    const spawn = new vscode.TreeItem("Spawn a vessel", vscode.TreeItemCollapsibleState.None);
+    spawn.description = "from a seed, made from this one";
+    spawn.tooltip = "Its engine and the rest of its shape, as last committed; never its data or secrets\n(click: pick a seed)";
+    spawn.iconPath = new vscode.ThemeIcon("repo-forked");
+    spawn.command = { command: "vessel.spawn", title: "Spawn a vessel" };
+    return [add, seed, spawn, ...(await vesselTasks(this.vessel)).map(task => {
       const it = new vscode.TreeItem(task.name, vscode.TreeItemCollapsibleState.None);
       it.description = task.detail || "";
       it.tooltip = `${task.name}${task.detail ? "\n" + task.detail : ""}\n(click: run it)`;
@@ -376,6 +386,39 @@ function ago(iso) {
   return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`;
 }
 
+// ---- forms ----------------------------------------------------------------------------------------------------
+
+// A server, as vessel.json's `home` gives one.
+const SSH_HOME = /^ssh:\/\/[A-Za-z0-9._-]+@[A-Za-z0-9.:_-]+(\/[A-Za-z0-9._\/~-]*)?$/;
+
+// What the forms (a key, a spawn) look like: the editor's own colours and controls.
+const FORM_CSS = `
+  body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground);
+         max-width: 34rem; margin: 2rem auto; padding: 0 1.5rem; }
+  h1 { font-size: 1.3em; font-weight: 600; margin: 0 0 .25rem; }
+  .lead { color: var(--vscode-descriptionForeground); margin: 0 0 1.5rem; }
+  label { display: block; margin: 0 0 1rem; }
+  .name { display: block; font-weight: 600; margin-bottom: .3rem; }
+  .hint { display: block; color: var(--vscode-descriptionForeground); font-size: .92em; margin-top: .3rem; }
+  input, select { box-sizing: border-box; width: 100%; padding: .4rem .5rem; font: inherit; color: var(--vscode-input-foreground);
+          background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); border-radius: 2px; }
+  input:focus, select:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  .note { padding: .5rem .7rem; margin: 0 0 1rem; border-left: 3px solid var(--vscode-textLink-foreground);
+          background: var(--vscode-textBlockQuote-background); }
+  .error { padding: .5rem .7rem; margin: 0 0 1rem; border-left: 3px solid var(--vscode-errorForeground);
+           color: var(--vscode-errorForeground); background: var(--vscode-inputValidation-errorBackground); white-space: pre-wrap; }
+  .buttons { display: flex; gap: .5rem; margin-top: 1.5rem; }
+  button { font: inherit; padding: .4rem 1rem; border: none; border-radius: 2px; cursor: pointer;
+           color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
+  button:hover { background: var(--vscode-button-hoverBackground); }
+  button.secondary { color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); }
+  button:disabled { opacity: .6; cursor: default; }
+  [hidden] { display: none; }
+  pre { white-space: pre-wrap; font-family: var(--vscode-editor-font-family); font-size: .92em; padding: .6rem .8rem;
+        background: var(--vscode-textBlockQuote-background); }
+`;
+
 // ---- adding a key ----------------------------------------------------------------------------------------------
 
 // A form, on one screen, for a key: its name, the service, what it can do, when it expires, and its secret. It's
@@ -428,30 +471,7 @@ function keyFormHtml(webview, name, existing) {
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
-<style nonce="${nonce}">
-  body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground);
-         max-width: 34rem; margin: 2rem auto; padding: 0 1.5rem; }
-  h1 { font-size: 1.3em; font-weight: 600; margin: 0 0 .25rem; }
-  .lead { color: var(--vscode-descriptionForeground); margin: 0 0 1.5rem; }
-  label { display: block; margin: 0 0 1rem; }
-  .name { display: block; font-weight: 600; margin-bottom: .3rem; }
-  .hint { display: block; color: var(--vscode-descriptionForeground); font-size: .92em; margin-top: .3rem; }
-  input { box-sizing: border-box; width: 100%; padding: .4rem .5rem; font: inherit; color: var(--vscode-input-foreground);
-          background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); border-radius: 2px; }
-  input:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
-  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
-  .note { padding: .5rem .7rem; margin: 0 0 1rem; border-left: 3px solid var(--vscode-textLink-foreground);
-          background: var(--vscode-textBlockQuote-background); }
-  .error { padding: .5rem .7rem; margin: 0 0 1rem; border-left: 3px solid var(--vscode-errorForeground);
-           color: var(--vscode-errorForeground); background: var(--vscode-inputValidation-errorBackground); white-space: pre-wrap; }
-  .buttons { display: flex; gap: .5rem; margin-top: 1.5rem; }
-  button { font: inherit; padding: .4rem 1rem; border: none; border-radius: 2px; cursor: pointer;
-           color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
-  button:hover { background: var(--vscode-button-hoverBackground); }
-  button.secondary { color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); }
-  button:disabled { opacity: .6; cursor: default; }
-  [hidden] { display: none; }
-</style></head><body>
+<style nonce="${nonce}">${FORM_CSS}</style></head><body>
 <h1>Add a key to ${esc(name)}</h1>
 <p class="lead">A token or password the vessel can use. Its description goes in <code>vessel.json</code> (in git); the secret
 stays on this machine only.</p>
@@ -497,6 +517,248 @@ stays on this machine only.</p>
   window.addEventListener("message", e => {
     if (e.data.type !== "error") return;
     $("error").textContent = e.data.text; $("error").hidden = false; $("save").disabled = false;
+  });
+</script></body></html>`;
+}
+
+// ---- seeds and spawning ----------------------------------------------------------------------------------------
+
+// Generate a seed: a form that asks only where the seed goes, and explains it. The seed is a small vessel.json, just
+// a name (its file name, which is also the new vessel's folder); it's opened when written, to add to (owners, a
+// `home`, …). The rest comes from this vessel when it's spawned.
+let seedForm = null;
+
+function generateSeed(vessel) {
+  if (seedForm) return seedForm.reveal();
+  const panel = vscode.window.createWebviewPanel("vessel.generateSeed", `Generate a seed · ${vessel.name}`, vscode.ViewColumn.Active,
+    { enableScripts: true, retainContextWhenHidden: true });
+  seedForm = panel;
+  panel.onDidDispose(() => { seedForm = null; });
+  const home = os.homedir();
+  const show = f => f.startsWith(home + path.sep) ? "~" + f.slice(home.length) : f;
+  const full = f => {
+    let file = path.resolve(String(f || "").trim().replace(/^~(?=\/|$)/, home));
+    return file.endsWith(".json") ? file : file + ".json";
+  };
+  const describe = saveTo => {
+    if (!String(saveTo || "").trim()) return { type: "described" };
+    const file = full(saveTo), name = path.basename(file, ".json");
+    return { type: "described", file: show(file), name, folder: show(path.join(path.dirname(file), name)),
+      bad: !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name), exists: fs.existsSync(file) };
+  };
+  panel.webview.html = seedFormHtml(panel.webview, vessel.name, show(path.join(path.dirname(vessel.root), "my-new-vessel.json")));
+  panel.webview.onDidReceiveMessage(async m => {
+    if (m.type === "cancel") return panel.dispose();
+    if (m.type === "describe") return panel.webview.postMessage(describe(m.saveTo));
+    if (m.type === "browse") {
+      const picked = await vscode.window.showSaveDialog({ title: "Where should the seed go?", saveLabel: "Use this place",
+        defaultUri: vscode.Uri.file(full(m.saveTo)), filters: { "Seed (vessel.json)": ["json"] } });
+      if (picked) panel.webview.postMessage({ type: "saveTo", path: show(picked.fsPath) });
+      return;
+    }
+    if (m.type !== "save") return;
+    const d = describe(m.saveTo);
+    const fail = text => panel.webview.postMessage({ type: "error", text });
+    if (!d.file) return fail("Say where the seed goes.");
+    if (d.bad) return fail(`${d.name}: the file name is the new vessel's folder name, so letters, digits, '.', '_' or '-'.`);
+    if (d.exists) return fail(`${d.file} already exists: pick another place, or spawn from that seed.`);
+    const file = full(m.saveTo);
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ name: d.name }, null, 2) + "\n");
+    } catch (e) { return fail(e.message); }
+    panel.dispose();
+    await vscode.window.showTextDocument(vscode.Uri.file(file));
+    const pick = await vscode.window.showInformationMessage(`Seed written: ${d.file}`, "Spawn a vessel from it");
+    if (pick) spawnFrom(vessel, file);
+  });
+  panel.webview.postMessage(describe(path.join(path.dirname(vessel.root), "my-new-vessel.json")));
+}
+
+function seedFormHtml(webview, name, saveTo) {
+  const nonce = require("crypto").randomBytes(16).toString("base64");
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
+<style nonce="${nonce}">${FORM_CSS}
+  .pick { display: flex; gap: .5rem; } .pick input { flex: 1; }
+  ul { margin: .3rem 0 0; padding-left: 1.2rem; } li { margin: .15rem 0; }
+</style></head><body>
+<h1>Generate a seed</h1>
+<p class="lead">A seed is what a new vessel starts from: a small vessel.json with only what's its own. Spawned from
+${esc(name)}, it gets the rest.</p>
+<form id="f" autocomplete="off">
+  <label><span class="name">Save to</span>
+    <span class="pick"><input id="saveTo" required value="${esc(saveTo)}" autofocus>
+      <button class="secondary" type="button" id="browse">Choose…</button></span>
+    <span class="hint">Its file name is the new vessel's name, and its folder's.</span></label>
+  <div class="note" id="what" hidden></div>
+  <div class="error" id="error" hidden></div>
+  <div class="buttons"><button id="save" type="submit">Write the seed</button>
+    <button class="secondary" type="button" id="cancel">Cancel</button></div>
+</form>
+<script nonce="${nonce}">
+  const vscode = acquireVsCodeApi();
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const ask = () => vscode.postMessage({ type: "describe", saveTo: $("saveTo").value });
+  $("saveTo").addEventListener("input", ask);
+  $("browse").addEventListener("click", () => vscode.postMessage({ type: "browse", saveTo: $("saveTo").value }));
+  $("cancel").addEventListener("click", () => vscode.postMessage({ type: "cancel" }));
+  $("f").addEventListener("submit", e => {
+    e.preventDefault();
+    vscode.postMessage({ type: "save", saveTo: $("saveTo").value });
+  });
+  window.addEventListener("message", e => {
+    const d = e.data;
+    if (d.type === "saveTo") { $("saveTo").value = d.path; ask(); return; }
+    if (d.type === "error") { $("error").textContent = d.text; $("error").hidden = false; return; }
+    if (d.type !== "described") return;
+    $("error").hidden = true;
+    if (!d.file) { $("what").hidden = true; $("save").disabled = true; return; }
+    $("what").innerHTML =
+      "<strong>What will happen</strong><ul>" +
+      "<li>Writes <code>" + esc(d.file) + "</code>, just this:<pre>" + esc(JSON.stringify({ name: d.name }, null, 2)) + "</pre></li>" +
+      "<li>Opens it, so you can add to it: <code>owners</code> (who answers for the new vessel; none yet otherwise), and a <code>home</code> (<code>ssh://user@host</code>) to run it on a server.</li>" +
+      "<li>Nothing else: no vessel yet. <strong>Spawn a vessel</strong> makes it from the seed, at <code>" + esc(d.folder) + "</code>.</li></ul>";
+    $("what").hidden = false;
+    const problem = d.bad ? d.name + ": the file name is the new vessel's folder name, so letters, digits, '.', '_' or '-'."
+      : d.exists ? d.file + " already exists: pick another place, or spawn from that seed." : null;
+    if (problem) { $("error").textContent = problem; $("error").hidden = false; }
+    $("save").disabled = !!problem;
+  });
+</script></body></html>`;
+}
+
+// Spawn a vessel: a form for a seed and where the vessel goes, which says what will happen for that seed. Where: a
+// folder here, or a server (ssh://user@host[/folder]), which is written into the seed as its `home` (where the engine
+// reads it from), with the working copy next to the seed. The vessel is made by this vessel's engine,
+// `vessel new <seed> --dir <folder>`, so it's spawned from this one: in a terminal, so you see what it does and what
+// the new vessel still needs.
+let spawnForm = null;
+
+function spawnFrom(vessel, file) {
+  if (spawnForm) { spawnForm.reveal(); if (file) spawnForm.webview.postMessage({ type: "seed", path: file }); return; }
+  const panel = vscode.window.createWebviewPanel("vessel.spawn", `Spawn a vessel · ${vessel.name}`, vscode.ViewColumn.Active,
+    { enableScripts: true, retainContextWhenHidden: true });
+  spawnForm = panel;
+  panel.onDidDispose(() => { spawnForm = null; });
+  const home = os.homedir();
+  const show = f => f.startsWith(home + path.sep) ? "~" + f.slice(home.length) : f;
+  const full = f => path.resolve(String(f || "").trim().replace(/^~(?=\/|$)/, home));
+  // What a seed would make, for the form to explain (or why it can't be used).
+  const describe = (seedPath, target) => {
+    const out = { type: "described" };
+    if (!String(seedPath || "").trim()) return out;
+    const file = full(seedPath);
+    let seed;
+    try { seed = JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) {
+      return { ...out, error: fs.existsSync(file) ? `${show(file)} isn't valid JSON: ${e.message}` : `No file at ${show(file)}` };
+    }
+    if (!seed || typeof seed !== "object" || Array.isArray(seed)) return { ...out, error: `${show(file)} isn't a vessel.json: it's a JSON object` };
+    const folder = path.basename(file, ".json");
+    const t = String(target || "").trim();
+    const server = /^ssh:\/\//.test(t) ? t : null;
+    if (server && !SSH_HOME.test(server)) return { ...out, error: `${server}: a server is ssh://user@host, optionally with a folder (ssh://user@host/~/folder)` };
+    const into = t && !server ? full(t) : path.dirname(file);
+    const made = path.join(into, folder);
+    return { ...out, seed: show(file), name: seed.name || folder, folder, made: show(made), into: show(into),
+      exists: fs.existsSync(made), server, home: server || (typeof seed.home === "string" ? seed.home : null),
+      replacesHome: !!server && typeof seed.home === "string" && seed.home !== server,
+      owners: Array.isArray(seed.owners) ? seed.owners.map(o => o && o.name).filter(Boolean) : [] };
+  };
+  panel.webview.html = spawnFormHtml(panel.webview, vessel.name);
+  panel.webview.onDidReceiveMessage(async m => {
+    if (m.type === "cancel") return panel.dispose();
+    if (m.type === "describe") return panel.webview.postMessage(describe(m.seed, m.target));
+    if (m.type === "browse") {
+      const picked = await vscode.window.showOpenDialog({ title: "Pick the seed", openLabel: "Use this seed",
+        defaultUri: vscode.Uri.file(path.dirname(vessel.root)), canSelectMany: false, filters: { "Seed (vessel.json)": ["json"] } });
+      if (picked && picked.length) panel.webview.postMessage({ type: "seed", path: show(picked[0].fsPath) });
+      return;
+    }
+    if (m.type !== "spawn") return;
+    const d = describe(m.seed, m.target);
+    if (d.error || !d.seed) return panel.webview.postMessage({ type: "error", text: d.error || "Pick a seed." });
+    if (d.exists) return panel.webview.postMessage({ type: "error", text: `${d.made} already exists: pick another place.` });
+    if (d.server) {   // the server goes in the seed, as its home: the seed then says where the vessel was made to run
+      try {
+        const seed = JSON.parse(fs.readFileSync(full(m.seed), "utf8"));
+        seed.home = d.server;
+        fs.writeFileSync(full(m.seed), JSON.stringify(seed, null, 2) + "\n");
+      } catch (e) { return panel.webview.postMessage({ type: "error", text: e.message }); }
+    }
+    const t = vscode.window.createTerminal({ name: `spawn ${d.folder}`, cwd: vessel.root });
+    t.show();
+    t.sendText(`python3 engine/vessel new ${JSON.stringify(full(m.seed))} --dir ${JSON.stringify(full(d.into))}`);
+    panel.dispose();
+  });
+  if (file) panel.webview.postMessage({ type: "seed", path: show(file) });
+}
+
+function spawnFormHtml(webview, name) {
+  const nonce = require("crypto").randomBytes(16).toString("base64");
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
+<style nonce="${nonce}">${FORM_CSS}
+  .pick { display: flex; gap: .5rem; } .pick input { flex: 1; }
+  ul { margin: .3rem 0 0; padding-left: 1.2rem; } li { margin: .15rem 0; }
+</style></head><body>
+<h1>Spawn a vessel from ${esc(name)}</h1>
+<p class="lead">A new vessel, made from a seed (a small vessel.json with what's its own) and from ${esc(name)} (the rest).</p>
+<form id="f" autocomplete="off">
+  <label><span class="name">Seed</span>
+    <span class="pick"><input id="seed" required placeholder="~/vessels/my-new-vessel.json" autofocus>
+      <button class="secondary" type="button" id="browse">Choose…</button></span>
+    <span class="hint">Its file name is the new vessel's folder name. Write one with Generate a seed.</span></label>
+  <label><span class="name">Target location</span><input id="target" placeholder="the seed's folder">
+    <span class="hint">Where the new vessel goes: a folder (empty: next to the seed), or a server you can SSH to
+    (<code>ssh://user@host</code>).</span></label>
+  <div class="note" id="what" hidden></div>
+  <div class="error" id="error" hidden></div>
+  <div class="buttons"><button id="go" type="submit" disabled>Spawn</button>
+    <button class="secondary" type="button" id="cancel">Cancel</button></div>
+</form>
+<script nonce="${nonce}">
+  const vscode = acquireVsCodeApi();
+  const name = ${JSON.stringify(name).replace(/</g, "\\u003c")};
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const ask = () => vscode.postMessage({ type: "describe", seed: $("seed").value, target: $("target").value });
+  $("seed").addEventListener("input", ask);
+  $("target").addEventListener("input", ask);
+  $("browse").addEventListener("click", () => vscode.postMessage({ type: "browse" }));
+  $("cancel").addEventListener("click", () => vscode.postMessage({ type: "cancel" }));
+  $("f").addEventListener("submit", e => {
+    e.preventDefault();
+    vscode.postMessage({ type: "spawn", seed: $("seed").value, target: $("target").value });
+  });
+  window.addEventListener("message", e => {
+    const d = e.data;
+    if (d.type === "seed") { $("seed").value = d.path; ask(); return; }
+    if (d.type === "error") { $("error").textContent = d.text; $("error").hidden = false; return; }
+    if (d.type !== "described") return;
+    $("error").hidden = true;
+    $("target").placeholder = d.into || "the seed's folder";
+    if (!d.seed) { $("what").hidden = true; $("go").disabled = true; return; }
+    if (d.error) { $("what").hidden = true; $("go").disabled = true; $("error").textContent = d.error; $("error").hidden = false; return; }
+    const owners = d.owners.length ? d.owners.map(esc).join(", ") : "none yet: add them to its vessel.json afterwards";
+    $("what").innerHTML =
+      "<strong>What will happen</strong><ul>" +
+      "<li>Makes <code>" + esc(d.made) + "</code>: a new vessel named <strong>" + esc(d.name) + "</strong>, in its own git repository.</li>" +
+      "<li>Its own identity (a new DID) and heartbeat. Its owners, from the seed: " + owners + ".</li>" +
+      "<li>From " + esc(name) + ", as last committed: its engine, inputs, loops and outputs, and its keys as entries, without their secrets.</li>" +
+      "<li>Never " + esc(name) + "'s data, secrets or git history.</li>" +
+      (d.home
+        ? "<li>Runs on <code>" + esc(d.home) + "</code>: set up there and turned on. <code>" + esc(d.made) + "</code> is your working copy.</li>" +
+          (d.server ? "<li>Writes <code>&quot;home&quot;: &quot;" + esc(d.server) + "&quot;</code> into the seed" +
+            (d.replacesHome ? ", in place of the one it has" : "") + ".</li>" : "")
+        : "<li>Runs on this machine, off until you turn it on (<code>python3 engine/vessel on</code> in its folder).</li>") +
+      "<li>Runs in a terminal, which lists what it still needs, such as its own secrets.</li></ul>";
+    $("what").hidden = false;
+    if (d.exists) { $("error").textContent = d.made + " already exists: pick another target location."; $("error").hidden = false; }
+    $("go").disabled = !!d.exists;
   });
 </script></body></html>`;
 }
@@ -549,6 +811,8 @@ function activate(context) {
     vscode.commands.registerCommand("vessel.openFile", node => node && node.json &&
       vscode.commands.executeCommand(node.json.command, ...node.json.arguments)),
     vscode.commands.registerCommand("vessel.addKey", () => vessel && addKey(vessel, load)),
+    vscode.commands.registerCommand("vessel.generateSeed", () => vessel && generateSeed(vessel)),
+    vscode.commands.registerCommand("vessel.spawn", uri => vessel && spawnFrom(vessel, uri && uri.fsPath)),
     vscode.commands.registerCommand("vessel.check", () => {
       if (!vessel) return;
       const t = vscode.window.createTerminal({ name: `${vessel.name}: check`, cwd: vessel.root });

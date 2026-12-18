@@ -189,10 +189,11 @@ def genesis(a, identity, folder, root):
 
 
 # A parent's files that are neither its shape nor its engine: made fresh for every vessel, or not the vessel's.
-FRESH = {".git", "README.md", ".vscode"}
-# What names this one vessel, not its shape: a child can't share it. It gets its own `did`, its own `home` from its
-# seed or none, and its own `heartbeat`.
-OWN = ("did", "home", "heartbeat")
+FRESH = {".git", "README.md", "AGENTS.md", ".vscode"}
+# What's this one vessel's own, not its shape: a child can't share it. It gets its own `did`, its own `home` from
+# its seed or none, its own `heartbeat`, and its own `owners` from its seed: who can act on the parent isn't who
+# can act on the child.
+OWN = ("did", "home", "heartbeat", "owners")
 
 
 def fetch_parent(source, tmp):
@@ -230,6 +231,8 @@ def inherit(parent, seed):
     `url`, a mail input's address) unless the seed gives its own."""
     shape = {k: v for k, v in parent.items() if k not in OWN and k != "$schema"}
     needs = []
+    if parent.get("owners") and not seed.get("owners"):
+        needs.append("owners: none yet (not the parent's); say who can act on it")
     if parent.get("home") and "home" not in seed:
         needs.append(f"home: none (the parent's: {parent['home']}); it runs where its folder is until you give it one")
     for section, field, what in (("keys", "secret", None), ("inputs", "url", "mailto:"), ("outputs", "url", "")):

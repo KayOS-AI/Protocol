@@ -40,6 +40,8 @@
     },
     "commands": [
       { "command": "vessel.addKey", "title": "Vessel: Add a Key", "icon": "$(add)" },
+      { "command": "vessel.generateSeed", "title": "Vessel: Generate a Seed", "icon": "$(new-file)" },
+      { "command": "vessel.spawn", "title": "Vessel: Spawn a Vessel from a Seed", "icon": "$(repo-forked)" },
       { "command": "vessel.check", "title": "Vessel: Check", "icon": "$(checklist)" },
       { "command": "vessel.openStatusPage", "title": "Vessel: Open Status Page", "icon": "$(globe)" },
       { "command": "vessel.openHeartbeat", "title": "Vessel: Open Heartbeat", "icon": "$(heart)" },

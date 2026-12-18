@@ -19,7 +19,7 @@ The shape alone is enough to rebuild a vessel; the shape and its engine make one
       seed (or in the current folder without one), or in DIR.
       --from VESSEL (a vessel's folder, or its home: ssh://user@host[/folder]) spawns it from that vessel, as last
       committed there: the parent's vessel.json is a seed under this one, all of it but its `did` (the child gets
-      its own) and `home` (the seed's, or none); and the parent's engine/, its code with it. --shape-only: the
+      its own), `home` and `owners` (the seed's, or none); and the parent's engine/, its code with it. --shape-only: the
       shape alone, no engine. Never its contents (data, secrets) or its git history. `new` lists what the child
       still needs: its own secrets, and the addresses that are still the parent's. The README records the parent.
       A vessel's own engine makes vessels too (python3 engine/vessel new <name>.json): without --from, they're
