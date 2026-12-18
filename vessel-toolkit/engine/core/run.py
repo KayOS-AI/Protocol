@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from .common import DATA, ENGINE_FROM, PARTS, SHAPE, cron_next, cron_parse, data_dir, die, display_of, expand, find_root, is_on, lock, name_of, now_iso, seconds, server_of, state_dir, stored_paths, write_json
+from .common import DATA, ENGINE_FROM, HEARTBEAT_FRESH, PARTS, SHAPE, cron_next, cron_parse, data_dir, engine_version, published_dir, die, display_of, expand, find_root, is_on, lock, name_of, now_iso, seconds, server_of, state_dir, stored_paths, write_json
 from .shape import check, load_shape, located, ssh_drift
 from .cron import CronStuck, cron_mark, ours_in_cron, set_cron
 
@@ -236,6 +236,11 @@ class Engine:
         self.engine_code = lambda: [str(self.engine_file), *sorted(glob.glob(str(root / "engine" / "core" / "*.py")))]
         self.engine_sig = paths_signature(self.engine_code())
         self.started = self.beat = time.time()
+        # What the heartbeat says about the engine and the vessel's making (its first commit), found once.
+        self.version = ENGINE_FROM or engine_version()
+        first = subprocess.run(["git", "log", "--reverse", "--format=%ct"], cwd=root, text=True,
+                               capture_output=True).stdout.split()
+        self.made = int(first[0]) if first else None
         self.loops, self.drift, self.drift_at = {}, [], 0
         self.data_report, self.data_drift, self.data_at = {}, [], 0
         self.web = self.web_at = None
@@ -296,11 +301,15 @@ class Engine:
 
         class Page(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                body, kind = (json.dumps(engine.public(), indent=2), "application/json") if self.path == "/status.json" \
-                    else (status_html(engine.public()), "text/html; charset=utf-8")
-                data = body.encode()
-                self.send_response(200)
+                if self.path.split("?")[0] == "/heartbeat.json":
+                    f = engine.state / "heartbeat.json"
+                    data, kind, code = (f.read_bytes(), "application/json", 200) if f.is_file() else \
+                        (b"{}", "application/json", 404)
+                else:
+                    data, kind, code = status_html(engine.public()).encode(), "text/html; charset=utf-8", 200
+                self.send_response(code)
                 self.send_header("Content-Type", kind)
+                self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -318,13 +327,28 @@ class Engine:
         threading.Thread(target=self.web.serve_forever, daemon=True).start()
 
     def public(self):
-        """What the status page shows: only whether the vessel is on, and its heartbeat (the last pass of the main
-        loop). Times are milliseconds since 1970. Loops and problems stay off it: they reveal the shape."""
-        now = time.time()
+        """What the status page starts from: the vessel, since when it's been on, and the engine. Times are Unix
+        seconds. Loops and problems stay off it: they reveal the shape. The page then follows the heartbeat."""
         return {"vessel": display_of(self.identity, self.root), "did": self.identity.get("did"),
-                "state": "on" if now - self.beat < 10 else "stuck",
-                "since": int(self.started * 1000), "beat": int(self.beat * 1000), "now": int(now * 1000),
-                "engine": ENGINE_FROM}
+                "since": int(self.started), "now": int(time.time()), "engine": self.version}
+
+    def heartbeat(self, now):
+        """The heartbeat document (the schema's $defs/heartbeat)."""
+        beat = {"vessel": display_of(self.identity, self.root), "did": self.identity.get("did") or self.name,
+                "now": int(now), "engine": {"name": "vessel-toolkit", "version": self.version,
+                                            "source": "https://github.com/KayOS-AI/Protocol"}}
+        if self.made:
+            beat["genesis"] = {"made": self.made}
+        return beat
+
+    def write_heartbeat(self, now):
+        """Rewrite the heartbeat: here, and where the web server picks it up if setup-starter-ui.sh made a place."""
+        text = json.dumps(self.heartbeat(now), ensure_ascii=False) + "\n"
+        for d in (self.state, published_dir(self.identity.get("did") or self.name)):
+            if d.is_dir() and os.access(d, os.W_OK):
+                tmp = d / "heartbeat.json.tmp"
+                tmp.write_text(text)
+                tmp.replace(d / "heartbeat.json")
 
     def write(self, on=True):
         now = time.time()
@@ -344,6 +368,8 @@ class Engine:
                          "data": self.data_report, "problems": self.problems,
                          "drift": self.drift + self.data_drift})
         tmp.replace(self.state / "engine.json")
+        if on:
+            self.write_heartbeat(now)
 
     def run(self):
         stopping = []
@@ -389,14 +415,14 @@ STATUS_PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__VESSEL__</title>
 <style>
-  :root { --on: #4ade80; --stuck: #fbbf24; --off: #8f8a8a; }
+  :root { --on: #4ade80; --off: #8f8a8a; }
   body { font: 16px/1.5 system-ui, sans-serif; margin: 0; min-height: 100vh; display: grid; place-items: center;
          background: #101312; color: #e8efe9; transition: background .6s; }
-  body.off { background: #141212; } body.stuck { background: #15130e; }
+  body.off { background: #141212; }
   main { text-align: center; padding: 2rem; }
   h1 { font-size: 1.25rem; font-weight: 500; margin: 0 0 1rem; }
   .state { font-size: 4rem; font-weight: 700; letter-spacing: .05em; color: var(--on); transition: color .4s; }
-  .off .state { color: var(--off); } .stuck .state { color: var(--stuck); }
+  .off .state { color: var(--off); }
   .dot { display: inline-block; width: .6em; height: .6em; border-radius: 50%; background: currentColor;
          vertical-align: .08em; margin-right: .3em; box-shadow: 0 0 .5em currentColor; }
   .off .dot { background: transparent; border: .08em solid currentColor; box-shadow: none; box-sizing: border-box; }
@@ -413,47 +439,43 @@ STATUS_PAGE = """<!doctype html>
   <p class="small" id="engine">&nbsp;</p>
 </main>
 <script>
-// Asks the engine every second. The engine answers only while it runs: no answer means OFF, an old beat means
-// it's alive but stuck. Nothing here is cached; what you see is at most a second old.
-let s = __INITIAL__, offset = s.now - Date.now(), seen = s.beat, ok = true;
+// Follows the vessel's heartbeat (/heartbeat.json), a file the engine rewrites every few seconds: ON while it's
+// fresh, OFF once it's older than __FRESH__s (or can't be read).
+let s = __INITIAL__, beat = null, offset = s.now - Date.now() / 1000;
 const $ = id => document.getElementById(id);
-const span = ms => { let t = Math.max(0, Math.floor(ms / 1000)), d = Math.floor(t / 86400), h = Math.floor(t % 86400 / 3600),
+const span = sec => { let t = Math.max(0, Math.floor(sec)), d = Math.floor(t / 86400), h = Math.floor(t % 86400 / 3600),
   m = Math.floor(t % 3600 / 60), x = t % 60; return (d ? d + "d " : "") + (d || h ? h + "h " : "") + (d || h || m ? m + "m " : "") + x + "s"; };
 function draw() {
-  const now = Date.now() + offset, age = now - s.beat;
-  const state = !ok ? "off" : age > 10000 ? "stuck" : "on";
+  const now = Date.now() / 1000 + offset, age = beat ? now - beat.now : Infinity;
+  const state = age <= __FRESH__ ? "on" : "off";
   document.body.className = state === "on" ? "" : state;
   $("word").textContent = state.toUpperCase();
   document.title = s.vessel + " · " + state.toUpperCase();
   if (state === "on") {
     $("line1").textContent = "Running for " + span(now - s.since);
-    $("line2").textContent = "Last beat " + (age / 1000).toFixed(1) + "s ago";
-  } else if (state === "stuck") {
-    $("line1").textContent = "The engine answers, but its last beat was " + span(age) + " ago.";
-    $("line2").textContent = "Its loops may not be running.";
+    $("line2").textContent = "Last heartbeat " + span(age) + " ago";
   } else {
-    $("line1").textContent = "The engine isn't answering.";
-    $("line2").textContent = "Last heard from " + span(Date.now() - lastOk) + " ago.";
+    $("line1").textContent = beat ? "No heartbeat for " + span(age) + "." : "No heartbeat yet.";
+    $("line2").textContent = "The engine isn't running.";
   }
   $("engine").textContent = "engine " + (s.engine || "unrecorded");
 }
-let lastOk = Date.now();
 async function poll() {
   try {
-    const r = await fetch("/status.json", { cache: "no-store" });
+    const r = await fetch("/heartbeat.json", { cache: "no-store" });
     if (!r.ok) throw new Error(r.status);
     const next = await r.json();
-    s = next; offset = s.now - Date.now(); ok = true; lastOk = Date.now();
-    if (s.beat !== seen) { seen = s.beat; const d = $("dot"); d.classList.remove("beat"); void d.offsetWidth; d.classList.add("beat"); }
-  } catch (e) { ok = false; }
+    if (!beat || next.now !== beat.now) { const d = $("dot"); d.classList.remove("beat"); void d.offsetWidth; d.classList.add("beat"); }
+    beat = next;
+  } catch (e) {}
 }
-setInterval(poll, 1000); setInterval(draw, 100); draw();
+poll(); setInterval(poll, 1000); setInterval(draw, 100); draw();
 </script></body></html>
 """
 
 
 def status_html(p):
-    return (STATUS_PAGE.replace("__VESSEL__", html.escape(p["vessel"]))
+    return (STATUS_PAGE.replace("__VESSEL__", html.escape(p["vessel"])).replace("__FRESH__", str(HEARTBEAT_FRESH))
             .replace("__INITIAL__", json.dumps(p).replace("</", "<\\/")))
 
 

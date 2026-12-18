@@ -2,13 +2,13 @@
 //
 // It finds the vessel (a folder with a vessel.json at its top) at the `vessel.path` setting, else at the top of
 // an open folder, else one level down (so with your home folder open, ~/vessel is found). It shows:
-//   - in the status bar: the vessel's name with a dot that blinks on each heartbeat; STUCK or OFF only when it's
-//     not alive. Asked of the vessel's status page every second;
+//   - in the status bar: the vessel's name with a dot that blinks on each heartbeat; OFF when it's not alive. Read
+//     every second from the vessel's `heartbeat` (vessel.json);
 //   - in the Vessel sidebar, two views: Shape, what the vessel is (owners, keys, inputs, loops, outputs,
 //     each loop's last run and what it stores; click to open it in vessel.json), and Actions, what you can do (the tasks in its .vscode/tasks.json;
 //     click one to run it).
 // It runs where the vessel's files are (extensionKind "workspace"): on your machine for a local vessel, on the
-// server through Remote-SSH. An answer only counts if it names this vessel (see statusPages).
+// server through Remote-SSH. A heartbeat only counts if it names this vessel.
 const vscode = require("vscode");
 const fs = require("fs");
 const os = require("os");
@@ -137,6 +137,9 @@ function statusPages(vessel, at) {
 
 // ---- the status bar: alive or not ------------------------------------------------------------------------------
 
+// A heartbeat older than this means the vessel isn't running (the engine rewrites it every 5 seconds).
+const HEARTBEAT_FRESH = 15;
+
 class Pulse {
   constructor(context) {
     this.item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1000);
@@ -150,36 +153,36 @@ class Pulse {
   async tick(vessel) {
     if (!vessel) { this.item.hide(); return; }
     this.item.show();
-    const at = statusPageAddress(vessel.shape);
-    let s = null;
-    this.page = null;
-    // Ask where this vessel might answer: on this machine first, then at its status page's public url. Only an
-    // answer that carries THIS vessel's DID counts: another vessel on the same port (two vessels, one laptop) doesn't.
-    for (const base of at ? statusPages(vessel, at) : []) {
+    // Its heartbeat, where vessel.json says it is: ON while it's fresh. Only one that names THIS vessel's DID counts
+    // (another vessel answering on the same port, two vessels on one laptop, doesn't).
+    const url = typeof vessel.doc.heartbeat === "string" ? vessel.doc.heartbeat : null;
+    let beat = null, why = null;
+    if (!url) why = "vessel.json has no `heartbeat`, so its state can't be seen";
+    else if (!/^https?:\/\//.test(url)) why = `its heartbeat (${url}) isn't on the web, so its state can't be seen from here`;
+    else {
       try {
-        const r = await fetch(`${base}/status.json`, { signal: AbortSignal.timeout(1500), cache: "no-store" });
+        const r = await fetch(url, { signal: AbortSignal.timeout(1500), cache: "no-store" });
         const j = r.ok ? await r.json() : null;
-        if (j && vessel.did && j.did === vessel.did) { s = j; this.page = base + "/"; break; }
-      } catch {}
+        if (j && vessel.did && j.did === vessel.did && Number.isInteger(j.now)) beat = j;
+        else why = r.ok ? `the heartbeat at ${url} isn't this vessel's` : `no heartbeat at ${url} (${r.status})`;
+      } catch { why = `no answer from ${url}`; }
     }
-    let state, tip;
-    if (s) {
-      const age = s.now - s.beat;
-      state = age > 10000 ? "stuck" : "on";
-      if (s.beat !== this.lastBeat) { this.lastBeat = s.beat; this.flip = !this.flip; }
-      tip = `${vessel.name}: ${state.toUpperCase()}\n${vessel.did}\nrunning since ${new Date(s.since).toLocaleString()}\n` +
-            `last beat ${(age / 1000).toFixed(1)}s ago · engine ${s.engine || "unrecorded"}\nfrom ${this.page}`;
+    const age = beat ? Date.now() / 1000 - beat.now : null;
+    const state = beat && age <= HEARTBEAT_FRESH ? "on" : "off";
+    let tip;
+    if (beat) {
+      if (beat.now !== this.lastBeat) { this.lastBeat = beat.now; this.flip = !this.flip; }
+      const engine = beat.engine ? [beat.engine.name, beat.engine.version].filter(Boolean).join(" ") : "unrecorded";
+      tip = `${vessel.name}: ${state.toUpperCase()}\n${vessel.did}\nlast heartbeat ${Math.max(0, age).toFixed(0)}s ago` +
+            (state === "off" ? " (the engine isn't running)" : "") + ` · engine ${engine}\nfrom ${url}`;
     } else {
-      state = "off";
-      tip = at ? `${vessel.name}: OFF (no answer from it at ${statusPages(vessel, at).join(" or ")})`
-               : `${vessel.name}: no output in vessel.json has \`serve\`, so its state can't be seen`;
+      tip = `${vessel.name}: OFF (${why})`;
     }
-    const icon = { on: this.flip ? "$(circle-filled)" : "$(circle-large-filled)", stuck: "$(circle-slash)", off: "$(circle-large-outline)" }[state];
+    const icon = state === "on" ? (this.flip ? "$(circle-filled)" : "$(circle-large-filled)") : "$(circle-large-outline)";
     // Alive is the normal case: just the name and the blinking dot. Only trouble gets a word.
     this.item.text = state === "on" ? `${icon} ${vessel.name}` : `${icon} ${vessel.name} · ${state.toUpperCase()}`;
-    // ON wears the vessel's own colours; only trouble stands out, in the theme's warning and error colours.
-    const bg = { on: undefined, stuck: "statusBarItem.warningBackground", off: "statusBarItem.errorBackground" }[state];
-    this.item.backgroundColor = bg && new vscode.ThemeColor(bg);
+    // ON wears the vessel's own colours; only OFF stands out, in the theme's error colour.
+    this.item.backgroundColor = state === "off" ? new vscode.ThemeColor("statusBarItem.errorBackground") : undefined;
     this.item.tooltip = tip + "\n(click: open the status page)";
   }
 }

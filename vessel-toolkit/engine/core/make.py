@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from .common import ENGINE, ENGINE_FROM, KIT, NAME, PARTS, PUBLIC_KEY, SCHEMA, SHAPE, TEMPLATE, VERSION, die, engine_version, find_root, in_order, run, schema_file, server_of, slug, SHAPE_LEVELS, write_json
+from .common import ENGINE, ENGINE_FROM, KIT, NAME, PARTS, PUBLIC_KEY, SCHEMA, SHAPE, TEMPLATE, VERSION, die, engine_version, find_root, in_order, run, schema_file, server_of, slug, heartbeat_url, SHAPE_LEVELS, write_json
 
 # The colours a new vessel's editor can wear (the rim around its window, in .vscode/settings.json): one is picked at
 # random, so each vessel's window looks like itself. Each is light enough for the dark text (#191817) on top of it.
@@ -190,9 +190,9 @@ def genesis(a, identity, folder, root):
 
 # A parent's files that are neither its shape nor its engine: made fresh for every vessel, or not the vessel's.
 FRESH = {".git", "README.md", ".vscode"}
-# What names this one vessel, not its shape: a child can't share it. It gets its own `did`, and its own `home`
-# from its seed, or none.
-OWN = ("did", "home")
+# What names this one vessel, not its shape: a child can't share it. It gets its own `did`, its own `home` from its
+# seed or none, and its own `heartbeat`.
+OWN = ("did", "home", "heartbeat")
 
 
 def fetch_parent(source, tmp):
@@ -290,8 +290,15 @@ def cmd_new(a):
         a.engine_version = engine_version_in(a.parent["checkout"] / "engine")
     else:
         a.engine_version = engine_version()
+    seeded_outputs = "outputs" in identity
     identity = in_order({**template, **identity})
     a.made_did = "did" not in identity
+    # Its heartbeat: next to its status page, public if the seed gave that page an https:// url of its own (a url it
+    # has from its parent is still the parent's), else on its own machine.
+    if "heartbeat" not in identity:
+        beat = heartbeat_url(identity, public=seeded_outputs or not a.parent)
+        if beat:
+            identity["heartbeat"] = beat
     identity.setdefault("did", local_did())
     identity["$schema"] = template["$schema"]   # the vessel's own copy, whatever schema the seed was written against
     identity = in_order(identity)

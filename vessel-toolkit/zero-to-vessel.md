@@ -252,7 +252,8 @@ on its own. With mail, it installs OpenSMTPD and opens port 25. It's safe to run
 It isn't ready until each of these passes. Caddy can take a minute or two to get the certificate: retry for up
 to 3 minutes.
 
-- `curl -fsS https://<host>/status.json` answers 200 with JSON (when the engine is off, it answers 503).
+- `curl -fsS https://<host>/heartbeat.json` is JSON whose `did` is `did:web:<host>` and whose `now` (Unix seconds)
+  is within 15 seconds of `date +%s`. `vessel new` set this as the vessel's `heartbeat`.
 - `curl -fsS https://<host>/.well-known/did.json` is JSON whose `id` is `did:web:<host>`.
 - `cd <work>/<folder> && python3 engine/vessel status` says ON, with no problems and no drift.
 - With mail: `ssh root@<host> "ss -Hltn 'sport = :25'"` prints a line, and `dig +short MX <host> @1.1.1.1` prints

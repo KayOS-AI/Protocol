@@ -49,8 +49,9 @@ def did_web_location(did):
 def did_document(doc):
     """The vessel's DID document, from vessel.json:
       verificationMethod, authentication   the owners' SSH keys that are Ed25519 (the ways they act on the vessel)
-      service                              each output with a `url`: where the vessel publishes it
-    (`type` is required of each service by DID Core: VesselOutput says it's one of the vessel's outputs.)
+      service                              each output with a `url`: where the vessel publishes it; and its heartbeat
+    (`type` is required of each service by DID Core: VesselOutput says it's one of the vessel's outputs,
+    VesselHeartbeat that it's where the vessel says it's alive.)
     """
     did = doc["did"]
     methods = []
@@ -64,6 +65,8 @@ def did_document(doc):
     outputs = doc.get("outputs") if isinstance(doc.get("outputs"), dict) else {}
     services = [{"id": f"{did}#{oid}", "type": "VesselOutput", "serviceEndpoint": o["url"]}
                 for oid, o in outputs.items() if isinstance(o, dict) and isinstance(o.get("url"), str)]
+    if isinstance(doc.get("heartbeat"), str):
+        services.append({"id": f"{did}#heartbeat", "type": "VesselHeartbeat", "serviceEndpoint": doc["heartbeat"]})
     out = {"@context": ["https://www.w3.org/ns/did/v1", "https://w3id.org/security/multikey/v1"], "id": did}
     if methods:
         out["verificationMethod"] = methods

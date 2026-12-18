@@ -26,8 +26,9 @@ vessel=$(cd "$(dirname "$0")/.." && pwd)
 [[ -f $vessel/vessel.json ]] || die "no vessel.json in $vessel"
 
 # What to serve, from the shape: the vessel's display name, a file name from its DID, the domain of the status page's
-# `url` (the output with `serve`), and where the engine serves the page.
-IFS=$'\t' read -r name did slug domains serve < <(python3 -I - "$vessel" <<'EOF'
+# `url` (the output with `serve`), where the engine serves the page, and where its heartbeat goes (an https://
+# `heartbeat`: host, then path). Separated by \x1f, which read doesn't merge when a field is empty, as it does tabs.
+IFS=$'\x1f' read -r name did slug domains serve beat_host beat_path < <(python3 -I - "$vessel" <<'EOF'
 import html, json, os, re, sys, urllib.parse
 root = sys.argv[1]
 vessel = json.load(open(os.path.join(root, "vessel.json")))
@@ -42,10 +43,13 @@ for o in (vessel.get("outputs") or {}).values():
         if url.startswith("https://") and urllib.parse.urlparse(url).hostname:
             domains.append(urllib.parse.urlparse(url).hostname)
         break
-print(name, vessel.get("did") or root, slug, ", ".join(d for d in domains if d), serve, sep="\t")
+beat = urllib.parse.urlparse(vessel.get("heartbeat") or "")
+beat_host, beat_path = (beat.hostname, beat.path or "/") if beat.scheme == "https" and beat.hostname else ("", "")
+print(name, vessel.get("did") or root, slug, ", ".join(d for d in domains if d), serve, beat_host, beat_path, sep="\x1f")
 EOF
 )
 # The first line of each file this writes: the vessel it belongs to (by its DID; its folder can move).
+user=$(stat -c %U "$vessel")
 owned="# Belongs to the vessel $did"
 mark="$owned ($vessel). Made from its shape (vessel.json): change that, not this file."
 
@@ -61,7 +65,6 @@ done < <(python3 -I "$vessel/engine/vessel" mail-owners "$vessel")
 if ((${#inputs[@]})); then
   ((${#owners[@]})) || die "the vessel takes mail, but no owner's \`contact\` is an email address: nobody could write to it"
   [[ $vessel =~ ^[A-Za-z0-9/._-]+$ ]] || die "the mail server can't run the engine from $vessel: give it a path without spaces or quotes"
-  user=$(stat -c %U "$vessel")
   conf=/etc/smtpd.conf
   fresh=""
   if ! command -v smtpd >/dev/null; then
@@ -139,9 +142,17 @@ if where=$(python3 -I "$vessel/engine/vessel" did --where "$vessel" 2>/dev/null)
   mv "$docroot$did_path.new" "$docroot$did_path"
   chmod -R a+rX /var/lib/vessel
 fi
-if [[ -z $serve && -z $did_path ]]; then
+# The heartbeat: a folder the engine (running as the vessel's user) rewrites it in, served from there as a static file.
+if [[ -n $beat_host ]]; then
+  [[ $beat_path =~ ^/[A-Za-z0-9/._-]*$ ]] || die "the heartbeat's path ($beat_path) has characters Caddy would misread"
+  [[ ", $domains, " == *", $beat_host, "* ]] || domains=${domains:+$domains, }$beat_host
+  live=/var/lib/vessel/$slug/live
+  install -d -m 755 "/var/lib/vessel" "/var/lib/vessel/$slug"
+  install -d -m 755 -o "$user" -g "$(id -gn "$user")" "$live"
+fi
+if [[ -z $serve && -z $did_path && -z $beat_host ]]; then
   ((${#inputs[@]})) && exit 0
-  die "nothing to put on the web: no output has \`serve\`, and the DID isn't a did:web"
+  die "nothing to put on the web: no output has \`serve\`, the DID isn't a did:web, and there's no https:// heartbeat"
 fi
 [[ -n $domains ]] || die "no domain to serve at: give the status page (the output with \`serve\`) an https:// \`url\`, or the vessel a did:web"
 
@@ -151,7 +162,19 @@ if ! command -v caddy >/dev/null; then
 fi
 
 site=/etc/caddy/vessel-$slug.caddy
-did_block="" page_block="	respond 404"
+did_block="" beat_block="" page_block="	respond 404"
+if [[ -n $beat_host ]]; then
+  beat_block="	# The heartbeat, a static file the engine rewrites every few seconds: cacheable for a few seconds, readable
+	# from anywhere. Served whether or not the engine runs: how old it is says whether the vessel is alive.
+	handle $beat_path {
+		root * $live
+		rewrite * /heartbeat.json
+		header Content-Type application/json
+		header Cache-Control \"public, max-age=5\"
+		header Access-Control-Allow-Origin *
+		file_server
+	}"
+fi
 if [[ -n $did_path ]]; then
   did_block="	# The vessel's DID document (did:web), readable from anywhere, as the did:web spec asks.
 	handle $did_path {
@@ -166,6 +189,7 @@ cat >"$site" <<EOF
 $mark
 $domains {
 $did_block
+$beat_block
 	handle {
 	$page_block
 	}
@@ -195,4 +219,5 @@ caddy validate --config "$caddyfile" --adapter caddyfile >/dev/null
 systemctl reload caddy 2>/dev/null || systemctl restart caddy
 [[ -z $serve ]] || echo "Serving $name's status page at: $(sed 's/, / /g; s/[^ ]*/https:\/\/&/g' <<<"$domains")"
 [[ -z $did_path ]] || echo "Serving its DID document at: https://$did_host$did_path"
+[[ -z $beat_host ]] || echo "Serving its heartbeat at: https://$beat_host$beat_path (the engine rewrites it while it runs)"
 echo "(Caddy file: $site)"

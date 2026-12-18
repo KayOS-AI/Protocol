@@ -20,7 +20,7 @@ SCHEMA = "vessel.schema.json"   # the shape's JSON Schema: the Protocol's, next 
 VERSION = "0.1"              # the version of vessel.json this engine reads: pre-release, not yet ratified
 PARTS = ("keys", "inputs", "loops", "outputs")
 SECTIONS = ("owners", *PARTS)
-FIELDS = ("$schema", "version", "did", "name", "metadata", "home", *SECTIONS)   # everything vessel.json may hold, in order
+FIELDS = ("$schema", "version", "did", "name", "metadata", "home", "heartbeat", *SECTIONS)   # everything vessel.json may hold, in order
 DATA = "$VESSEL_DATA/"
 
 
@@ -88,6 +88,33 @@ def fingerprint(public_key):
 
 def slug(text):
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "owner"
+
+
+# --- the heartbeat -------------------------------------------------------------------------------------------------
+#
+# A small JSON file the engine rewrites every few seconds (the heartbeat in the schema's $defs), published at the
+# vessel's `heartbeat` URI. It's a static file, so it can sit behind a cache: how old its `now` is says whether the
+# vessel is alive.
+
+HEARTBEAT_EVERY = 5      # seconds between rewrites
+HEARTBEAT_FRESH = 15     # seconds: a heartbeat older than this means the vessel isn't running
+
+
+def heartbeat_url(identity, public=True):
+    """Where a vessel's heartbeat goes by default: next to its status page (the output with `serve`), at its public
+    https:// `url` if it has one (and `public`), else where the engine serves the page on its machine."""
+    for o in (identity.get("outputs") or {}).values():
+        if isinstance(o, dict) and isinstance(o.get("serve"), str):
+            url = o.get("url")
+            if public and isinstance(url, str) and url.startswith("https://"):
+                return url.rstrip("/") + "/heartbeat.json"
+            return f"http://{o['serve']}/heartbeat.json"
+    return None
+
+
+def published_dir(did):
+    """Where setup-starter-ui.sh has the web server pick up this vessel's heartbeat, as a static file."""
+    return Path("/var/lib/vessel") / slug(did) / "live"
 
 def engine_version():
     """The toolkit's commit, e.g. `Protocol@7a365e8`, with `+changes` if it has uncommitted changes. A vessel's own
