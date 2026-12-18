@@ -36,6 +36,12 @@
       "type": "string",
       "pattern": "^ssh://[A-Za-z0-9._-]+@[A-Za-z0-9.:_-]+(/[A-Za-z0-9._/~-]*)?$"
     },
+    "heartbeat": {
+      "description": "A pulse from the vessel to check if it's alive: a URI to a small JSON document (the heartbeat in $defs) that the vessel updates continuously.",
+      "type": "string",
+      "format": "uri",
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:"
+    },
     "owners": {
       "description": "Everyone who can act on the vessel: run anything, read its private data, or replace its software, by any route.",
       "type": "array",
@@ -326,6 +332,71 @@
         }
       },
       "additionalProperties": false
+    },
+    "heartbeat": {
+      "description": "The document at a vessel's `heartbeat` URI. It isn't part of vessel.json: it's what a vessel publishes there, rewritten regularly.",
+      "type": "object",
+      "required": [
+        "vessel",
+        "did",
+        "now"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "vessel": {
+          "description": "The vessel's name, as vessel.json's `name` gives it.",
+          "type": "string",
+          "minLength": 1
+        },
+        "did": {
+          "description": "The vessel's DID, as vessel.json's `did` gives it.",
+          "$ref": "#/properties/did"
+        },
+        "now": {
+          "description": "When it was written: a Unix timestamp, in seconds.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "engine": {
+          "description": "What runs the vessel.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            },
+            "source": {
+              "description": "Where its code is.",
+              "type": "string",
+              "format": "uri"
+            }
+          }
+        },
+        "genesis": {
+          "description": "Where the vessel came from.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "properties": {
+            "made": {
+              "description": "When it was made: a Unix timestamp, in seconds.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "parent": {
+              "description": "The vessel it was spawned from, by its DID.",
+              "$ref": "#/properties/did"
+            },
+            "note": {
+              "type": "string"
+            }
+          }
+        }
+      }
     }
   }
 }
