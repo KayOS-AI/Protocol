@@ -4,16 +4,7 @@
   "owners": [],
   "keys": {},
   "inputs": {},
-  "loops": {
-    "keep-alive": {
-      "trigger": {
-        "every": "1m"
-      },
-      "run": "python3 -I engine/vessel run",
-      "runs-on": "cron",
-      "note": "Starts the engine if it isn't running, so the vessel stays on after a crash or a reboot. `vessel on` puts it in cron; `vessel off` takes it out."
-    }
-  },
+  "loops": {},
   "outputs": {
     "status": {
       "access": "public",

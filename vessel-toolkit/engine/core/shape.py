@@ -1,7 +1,7 @@
 """Reading vessel.json and checking it: against its JSON Schema, and for what the schema can't say."""
 import json
 import re
-from .common import DATA, PARTS, PUBLIC_KEY, SCHEMA, SHAPE, cron_schedule, fingerprint, schema_file, stored_paths, strings
+from .common import DATA, PARTS, PUBLIC_KEY, SCHEMA, SHAPE, cron_next, cron_parse, cron_schedule, fingerprint, schema_file, stored_paths, strings
 
 def ssh_drift(identity, authorized_keys):
     """Keys that can log in but no owner declares. Returns problem lines."""
@@ -110,9 +110,15 @@ def check(doc, shape):
                 problems.append(f"loops.{id_}: writes `{w}`, which isn't an output or an input")
 
     for id_, l in shape["loops"].items():
-        if l.get("runs-on") == "cron" and not cron_schedule((l.get("trigger") or {}).get("every")):
-            problems.append(f"loops.{id_}: runs on cron, so its trigger is `every` in whole minutes that divide an "
-                            "hour, or whole hours that divide a day (1m, 5m, 1h, 6h, 1d)")
+        trigger = l.get("trigger") if isinstance(l.get("trigger"), dict) else {}
+        if "cron" in trigger and not cron_parse(trigger["cron"]):
+            problems.append(f"loops.{id_}: `cron` {trigger['cron']!r} isn't one cron can read: five fields, minute "
+                            "(0-59) hour (0-23) day-of-month (1-31) month (1-12) day-of-week (0-7), e.g. \"0 6 * * *\"")
+        elif "cron" in trigger and cron_next(cron_parse(trigger["cron"]), 0) is None:
+            problems.append(f"loops.{id_}: `cron` {trigger['cron']!r} never comes (no such day)")
+        elif l.get("runs-on") == "cron" and not cron_schedule(trigger):
+            problems.append(f"loops.{id_}: runs on cron, so its trigger is `cron`, or `every` in whole minutes that "
+                            "divide an hour, or whole hours that divide a day (1m, 5m, 1h, 6h, 1d)")
 
     # The journey, in order: what the shape asks for next.
     if not owners:

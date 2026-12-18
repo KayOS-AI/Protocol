@@ -1,7 +1,7 @@
 """Keys: described in vessel.json, the secret only on this machine."""
 import os
 import sys
-from .common import ITEM_ID, SHAPE, data_dir, die, find_root, in_order, name_of, write_json
+from .common import ITEM_ID, SHAPE, data_dir, die, find_root, in_order, name_of, SHAPE_LEVELS, write_json
 from .shape import SECRETISH, load_shape
 
 def cmd_key(a):
@@ -47,7 +47,7 @@ def cmd_key(a):
         key.update({k: v for k, v in given.items() if v})
         key["secret"] = f"$VESSEL_DATA/keys/{a.id}"
     doc["keys"] = {**shape["keys"], a.id: key}
-    write_json(file, in_order(doc))
+    write_json(file, in_order(doc), SHAPE_LEVELS)
 
     print(f"{'Added' if new else 'Updated'} keys.{a.id} in {SHAPE}; its secret is in {path} (only you can read it).")
     for field, what in (("grants", "what it can do"), ("expires", "when it expires (YYYY-MM-DD, or never)")):

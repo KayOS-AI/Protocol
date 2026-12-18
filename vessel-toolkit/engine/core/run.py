@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from .common import DATA, ENGINE_FROM, PARTS, SHAPE, data_dir, die, display_of, expand, find_root, is_on, lock, name_of, now_iso, seconds, server_of, state_dir, stored_paths, write_json
+from .common import DATA, ENGINE_FROM, PARTS, SHAPE, cron_next, cron_parse, data_dir, die, display_of, expand, find_root, is_on, lock, name_of, now_iso, seconds, server_of, state_dir, stored_paths, write_json
 from .shape import check, load_shape, located, ssh_drift
 from .cron import CronStuck, cron_mark, ours_in_cron, set_cron
 
@@ -82,22 +82,26 @@ class Loop:
             return f"runs on {where}, not here"
         if not isinstance(trig, dict) or not isinstance(run_, str):
             return "needs a `trigger` (an object) and a `run`"
-        if trig.get("always") is True:
-            self.kind, self.next_due = "always", 0
-        elif "every" in trig:
+        if "every" in trig:
             self.interval = seconds(trig["every"])
             if not self.interval:
                 return f"`every` must be a duration like 30s, 10m, 1h or 1d (got {trig['every']!r})"
             self.kind, self.next_due = "every", time.time() + 10
-        elif "file-appears" in trig:
-            self.kind, self.pattern = "file-appears", expand(trig["file-appears"], self.root)
+        elif "cron" in trig:
+            self.cron = cron_parse(trig["cron"])
+            if not self.cron:
+                return f"`cron` must be five fields, minute hour day-of-month month day-of-week (got {trig['cron']!r})"
+            self.next_due = cron_next(self.cron, time.time())
+            if self.next_due is None:
+                return f"`cron` {trig['cron']!r} never comes (no such day)"
+            self.kind = "cron"
         elif "changes" in trig:
             self.kind = "changes"
             self.paths = [expand(p, self.root) for p in trig["changes"]]
             self.watch = paths_signature(self.paths)
         else:
             return (f"trigger {', '.join(trig) or '{}'} isn't supported by this engine "
-                    "(it supports every, file-appears, changes, always)")
+                    "(it supports every, cron, changes)")
         return None
 
     def trigger_text(self):
@@ -114,10 +118,8 @@ class Loop:
     def due(self, now):
         if self.why_not or self.proc or self.missing():
             return False
-        if self.kind in ("every", "always"):
-            return now >= self.next_due
-        if self.kind == "file-appears":
-            return (self.last_end is None or now - self.last_end >= 5) and bool(glob.glob(self.pattern))
+        if self.kind in ("every", "cron"):
+            return self.next_due is not None and now >= self.next_due
         if self.kind == "changes":
             sig = paths_signature(self.paths)
             changed, self.watch = sig != self.watch, sig
@@ -142,6 +144,8 @@ class Loop:
         self.last_start = now
         if self.kind == "every":
             self.next_due = now + self.interval
+        elif self.kind == "cron":
+            self.next_due = cron_next(self.cron, now)
 
     def reap(self, now):
         if self.proc and self.proc.poll() is not None:
@@ -149,8 +153,6 @@ class Loop:
             self.log.write(f"=== {now_iso(now)} exit {self.proc.returncode}\n".encode())
             self.log.close()
             self.proc = None
-            if self.kind == "always":
-                self.next_due = now + 5   # keep it running, but don't spin if it dies at once
 
     def stop(self):
         if self.proc:
@@ -173,7 +175,7 @@ class Loop:
         return {"state": state, "trigger": self.trigger_text(),
                 "last-start": self.last_start and now_iso(self.last_start),
                 "last-end": self.last_end and now_iso(self.last_end), "last-exit": self.last_exit,
-                "next": self.next_due and self.kind == "every" and now_iso(self.next_due) or None}
+                "next": self.next_due and self.kind in ("every", "cron") and now_iso(self.next_due) or None}
 
 
 def claimed_data(shape):
@@ -489,8 +491,6 @@ def cmd_on(a):
               "way (a systemd unit, launchd, a container, a terminal tab)")
     elif in_cron:
         print(f"engine: cron runs {', '.join(in_cron)}. See it: crontab -l")
-    if "keep-alive" not in (in_cron or []):
-        print("engine: nothing will restart it if it stops: no `keep-alive` loop runs on cron")
     if not is_on(name_of(root)):
         subprocess.Popen([sys.executable, "-I", str(root / "engine" / "vessel"), "run", str(root)],
                          cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -538,7 +538,7 @@ def show_status(root):
     else:
         print(f"{shown}  ○ OFF  never ran here. Turn it on: python3 engine/vessel on")
     if not any(l.endswith(cron_mark(root, "keep-alive")) for l in ours_in_cron(root)):
-        print("  (nothing keeps it running here: `python3 engine/vessel on` puts its `keep-alive` loop in cron)" if on
+        print("  (nothing keeps it running here: `python3 engine/vessel on` has cron restart it if it stops)" if on
               else "  (not kept alive: `python3 engine/vessel on` turns it on, and cron keeps it on)")
     if not e:
         return

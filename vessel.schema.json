@@ -223,9 +223,10 @@
               "type": "string",
               "pattern": "^\\s*([0-9]+\\s*(sec|min|s|m|h|d)?\\s*)+$"
             },
-            "file-appears": {
-              "description": "When a file matching this pattern exists.",
-              "type": "string"
+            "cron": {
+              "description": "On a schedule, as cron writes one: minute hour day-of-month month day-of-week, e.g. \"0 6 * * *\" for 06:00 every day, or \"0 9 * * mon-fri\" for 09:00 on weekdays. In the local time of the machine it runs on.",
+              "type": "string",
+              "pattern": "^\\s*[0-9A-Za-z*,/-]+(\\s+[0-9A-Za-z*,/-]+){4}\\s*$"
             },
             "changes": {
               "description": "When any of these files changes.",
@@ -233,10 +234,6 @@
               "items": {
                 "type": "string"
               }
-            },
-            "always": {
-              "description": "Kept running.",
-              "const": true
             }
           }
         },
@@ -246,7 +243,7 @@
           "minLength": 1
         },
         "runs-on": {
-          "description": "What runs it. \"server\" (the default): the engine, on the vessel's home. \"cron\": the machine's cron, set up when the vessel is turned on; its trigger is `every`, in whole minutes. Anything else: somewhere outside the vessel, listed and not run.",
+          "description": "What runs it. \"server\" (the default): the engine, on the vessel's home. \"cron\": the machine's cron, set up when the vessel is turned on; its trigger is `cron`, or `every` in whole minutes. Anything else: somewhere outside the vessel, listed and not run.",
           "type": "string"
         },
         "reads": {

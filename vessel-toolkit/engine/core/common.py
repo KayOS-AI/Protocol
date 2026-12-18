@@ -41,8 +41,25 @@ def run(*cmd, cwd=None, capture=False):
     return r.stdout if capture else None
 
 
-def write_json(path, data):
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+def write_json(path, data, levels=None):
+    """Write JSON, indented by two. With `levels`, only that many levels open, one entry per line; anything deeper
+    stays on one line."""
+    path.write_text(json_text(data, levels) + "\n")
+
+
+def json_text(value, levels=None, indent=0):
+    if levels is None or not isinstance(value, (dict, list)) or not value:
+        return json.dumps(value, indent=None if levels is not None else 2, ensure_ascii=False)
+    if levels == 0:
+        return json.dumps(value, ensure_ascii=False)
+    pad = " " * (indent + 2)
+    rows = ([f"{pad}{json.dumps(k, ensure_ascii=False)}: {json_text(v, levels - 1, indent + 2)}" for k, v in value.items()]
+            if isinstance(value, dict) else [pad + json_text(v, levels - 1, indent + 2) for v in value])
+    brackets = "{}" if isinstance(value, dict) else "[]"
+    return brackets[0] + "\n" + ",\n".join(rows) + "\n" + " " * indent + brackets[1]
+
+
+SHAPE_LEVELS = 3    # vessel.json: its sections, and their items, one per line; inside an item, each field on one line
 
 
 HOME_URL = re.compile(r"ssh://([A-Za-z0-9._-]+@[A-Za-z0-9.:_-]+)(/[A-Za-z0-9._/~-]*)?")
@@ -198,13 +215,16 @@ def is_on(name):
 # --- cron loops ----------------------------------------------------------------------------------------------------
 #
 # A loop with `"runs-on": "cron"` is run by the machine's cron, not by the engine: `on` puts it in the crontab, `off`
-# takes it out, and a running engine keeps the crontab in step with the shape. The one every vessel starts with is
-# `keep-alive`, which starts the engine whenever it isn't running. Each line ends with a mark naming its vessel and
-# loop, so the vessel only ever touches its own lines.
+# takes it out, and a running engine keeps the crontab in step with the shape. Each line ends with a mark naming its
+# vessel and loop, so the vessel only ever touches its own lines.
 
-def cron_schedule(every):
-    """An `every` duration as a cron schedule, or None if cron can't keep it (cron counts whole minutes)."""
-    s = seconds(every)
+def cron_schedule(trigger):
+    """A loop's trigger as a crontab schedule: its `cron` as written, or its `every` as one. None if cron can't keep
+    it (cron counts whole minutes)."""
+    trigger = trigger if isinstance(trigger, dict) else {}
+    if "cron" in trigger:
+        return " ".join(trigger["cron"].split()) if cron_parse(trigger["cron"]) else None
+    s = seconds(trigger.get("every"))
     if not s or s % 60:
         return None
     m = s // 60
@@ -214,4 +234,59 @@ def cron_schedule(every):
         return "0 * * * *" if h == 1 else f"0 */{h} * * *"
     if m == 1440:
         return "0 0 * * *"
+    return None
+
+
+# --- cron expressions ----------------------------------------------------------------------------------------------
+
+CRON_FIELDS = ((0, 59, ""), (0, 23, ""), (1, 31, ""), (1, 12, "jan feb mar apr may jun jul aug sep oct nov dec"),
+               (0, 7, "sun mon tue wed thu fri sat"))
+
+
+def cron_parse(expr):
+    """A cron expression (minute hour day-of-month month day-of-week) as the values each field allows, as cron reads
+    it: numbers, *, ranges (1-5), steps (*/15, 0-30/10), lists (1,15), and names for months and days (jan, mon). 7 is
+    Sunday, as 0 is. Returns (minutes, hours, days, months, weekdays, any day, any weekday), or None."""
+    fields = expr.split() if isinstance(expr, str) else []
+    if len(fields) != 5:
+        return None
+    allowed = []
+    for field, (lo, hi, names) in zip(fields, CRON_FIELDS):
+        names = names.split()
+        value = lambda v: names.index(v.lower()) + lo if v.lower() in names else int(v) if v.isdigit() else None
+        values = set()
+        for part in field.split(","):
+            span, slash, step = part.partition("/")
+            step = int(step) if step.isdigit() and int(step) > 0 else None if slash else 1
+            if span == "*":
+                a, b = lo, hi
+            else:
+                first, dash, last = span.partition("-")
+                a = value(first)
+                b = value(last) if dash else (hi if slash else a)
+            if step is None or a is None or b is None or not lo <= a <= b <= hi:
+                return None
+            values.update(range(a, b + 1, step))
+        allowed.append(values)
+    allowed[4] = {0 if d == 7 else d for d in allowed[4]}
+    return (*allowed, fields[2].startswith("*"), fields[4].startswith("*"))
+
+
+def cron_next(parsed, after):
+    """The first whole minute after `after` (seconds since 1970) that a parsed cron expression allows, in this
+    machine's local time, as seconds since 1970. None if none comes within 5 years (e.g. 30 February)."""
+    import datetime
+    minutes, hours, days, months, weekdays, any_day, any_weekday = parsed
+    start = datetime.datetime.fromtimestamp(after).replace(second=0, microsecond=0) + datetime.timedelta(minutes=1)
+    day = start.date()
+    for _ in range(5 * 366):
+        on_day, on_weekday = day.day in days, day.isoweekday() % 7 in weekdays
+        # As cron has it: with both day fields set, either will do; with one of them *, the other decides.
+        if day.month in months and ((on_day and on_weekday) if any_day or any_weekday else (on_day or on_weekday)):
+            for h in sorted(hours):
+                for m in sorted(minutes):
+                    t = datetime.datetime.combine(day, datetime.time(h, m))
+                    if t >= start:
+                        return t.timestamp()
+        day += datetime.timedelta(days=1)
     return None

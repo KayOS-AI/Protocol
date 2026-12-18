@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from .common import ENGINE, ENGINE_FROM, KIT, NAME, PARTS, PUBLIC_KEY, SCHEMA, SHAPE, TEMPLATE, VERSION, die, engine_version, find_root, in_order, run, schema_file, server_of, slug, write_json
+from .common import ENGINE, ENGINE_FROM, KIT, NAME, PARTS, PUBLIC_KEY, SCHEMA, SHAPE, TEMPLATE, VERSION, die, engine_version, find_root, in_order, run, schema_file, server_of, slug, SHAPE_LEVELS, write_json
 
 # The colours a new vessel's editor can wear (the rim around its window, in .vscode/settings.json): one is picked at
 # random, so each vessel's window looks like itself. Each is light enough for the dark text (#191817) on top of it.
@@ -315,7 +315,7 @@ def cmd_new(a):
                       .replace("{{genesis}}", genesis(a, identity, folder, root)))
     look = root / ".vscode" / "settings.json"
     look.write_text(fill_look(look.read_text(), random.choice(PALETTE)))
-    write_json(root / SHAPE, identity)
+    write_json(root / SHAPE, identity, SHAPE_LEVELS)
     # The vessel carries its engine, in plain sight, so nothing needs installing: not in the editor, and not on the
     # server. Shape and engine together make a vessel ready to run; the shape alone, one to build an engine for.
     if not a.shape_only:

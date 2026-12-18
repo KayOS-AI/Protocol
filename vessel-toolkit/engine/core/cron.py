@@ -1,8 +1,13 @@
-"""Cron loops: the loops the machine's cron runs (`runs-on: cron`), keep-alive among them."""
+"""Cron: the loops the machine's cron runs (`runs-on: cron`), and the engine's keep-alive."""
 import os
 import shlex
 import subprocess
 from .common import cron_schedule, name_of, state_dir
+
+# The engine's own: cron starts it every minute, and it exits at once if it's already running. It isn't in the shape:
+# it's how this engine stays on, not something the vessel does.
+KEEP_ALIVE = {"trigger": {"every": "1m"}, "run": "python3 -I engine/vessel run"}
+
 
 def cron_loops(shape):
     return {lid: l for lid, l in shape["loops"].items() if l.get("runs-on") == "cron"}
@@ -18,7 +23,7 @@ def cron_line(root, lid, loop):
     """The crontab line for a cron loop: its `run`, as a command in the vessel's folder, output to its log. It runs
     with the PATH of whoever turned the vessel on, so `python3` there is the one they use (cron's own PATH is bare:
     on a Mac, Apple's python3, without the packages the engine needs)."""
-    schedule = cron_schedule((loop.get("trigger") or {}).get("every"))
+    schedule = cron_schedule(loop.get("trigger"))
     log = state_dir(name_of(root)) / "logs" / f"{lid}.log"
     path = shlex.quote(os.environ.get("PATH") or "/usr/bin:/bin")
     return (f"{schedule} cd {shlex.quote(str(root))} && PATH={path} {loop['run']} >>{shlex.quote(str(log))} 2>&1"
@@ -61,8 +66,10 @@ def set_cron(root, shape, wanted):
     lines = crontab_lines()
     if lines is None:
         return None
-    loops = {lid: l for lid, l in cron_loops(shape).items() if cron_schedule((l.get("trigger") or {}).get("every"))
+    loops = {lid: l for lid, l in cron_loops(shape).items() if cron_schedule(l.get("trigger"))
              and isinstance(l.get("run"), str)} if wanted else {}
+    if wanted:
+        loops["keep-alive"] = KEEP_ALIVE
     if loops:
         (state_dir(name_of(root)) / "logs").mkdir(parents=True, exist_ok=True)
     new = [l for l in lines if not is_ours(l, root)] + [cron_line(root, lid, l) for lid, l in loops.items()]

@@ -26,8 +26,7 @@ The shape alone is enough to rebuild a vessel; the shape and its engine make one
       spawned from the vessel it's in. The engine carries its template (engine/template/) for that.
 
   vessel run [DIR]                      (the engine)
-      Run the vessel's loops until stopped: `every` on a schedule, `file-appears` and `changes` when files do,
-      `always` kept running. Picks up every change to the vessel's files (a push) within seconds. While it runs,
+      Run the vessel's loops until stopped: `every` and `cron` on a schedule, `changes` when files do. Picks up every change to the vessel's files (a push) within seconds. While it runs,
       the vessel is ON. It writes ~/.local/state/vessel/<name>/engine.json and a log per loop next to it.
 
   vessel on [DIR] / vessel off [DIR]
