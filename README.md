@@ -22,3 +22,4 @@ See [vessel-toolkit/new-vessel.md](vessel-toolkit/new-vessel.md) for a helper to
 - Obsidian's [interoperable.md](https://interoperable.md/) manifesto.
     - See also, Dave Winer's [markdown web](https://rsdoiel.github.io/blog/2026/11/22/The_Markdown_Web.html)
 - [Semantic Desktop](https://github.com/vladistan/semantic-desktop), a computing paradigm that applies Semantic Web technologies (like RDF) to a personal computer, transforming isolated files, emails, contacts, and tasks into a single interconnected personal knowledge graph.
+- [SQLite as app format](https://sqlite.org/appfileformat.html) would allow an entire vessel's core to exist in a single file + be able to spawn its shape/generate a seed (by just describing the schema). Makes a clear deterministic split between data & shape of the data. 
