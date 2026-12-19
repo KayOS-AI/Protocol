@@ -10,7 +10,7 @@ from pathlib import Path
 ENGINE = Path(__file__).resolve().parent.parent   # the engine's folder: engine/, in a vessel or in the toolkit
 KIT = ENGINE.parent                               # the folder it's in: the vessel's, or the toolkit's
 # Which engine this is. In the toolkit it's None; each vessel's copy gets the Protocol commit it was copied from,
-# written here by `new`. A vessel spawned from another gets its parent's engine, and with it its parent's version.
+# written here by `new`. A vessel planted by another vessel's engine gets that engine, and with it its version.
 ENGINE_FROM = None
 # What `new` starts a vessel from (its README, editor look, and the vessel.json it fills in): the engine's template/.
 # Every vessel carries its engine, so every vessel can make vessels, with nothing but itself.

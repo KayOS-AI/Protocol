@@ -523,9 +523,26 @@ stays on this machine only.</p>
 
 // ---- seeds and spawning ----------------------------------------------------------------------------------------
 
-// Generate a seed: a form that asks only where the seed goes, and explains it. The seed is a small vessel.json, just
-// a name (its file name, which is also the new vessel's folder); it's opened when written, to add to (owners, a
-// `home`, …). The rest comes from this vessel when it's spawned.
+// A seed's vessel name: its file's name less .json, or its folder's less .seed.
+const seedName = p => path.basename(p).replace(/\.(json|seed)$/, "");
+const SEED_NAME = /^[a-z0-9][a-z0-9._-]*$/;
+
+// The files the loops an engine runs (`runs-on` server or cron) name in their `run`, as the engine reads them.
+function loopFiles(loops) {
+  const out = [];
+  for (const [id, l] of Object.entries(loops || {})) {
+    if (!l || typeof l !== "object" || !["server", "cron"].includes(l["runs-on"] || "server")) continue;
+    const run = String(l.run || "").trim();
+    for (const w of run.split(/\s+/)) {
+      if ((w.includes("/") || w === run) && !w.includes("://") && !/^[\/\-$~]/.test(w)) out.push({ id, file: w });
+    }
+  }
+  return out;
+}
+
+// Generate a seed: a copy of this vessel's structure, for someone else to plant and take care of. The form asks where
+// it goes and whether it carries the engine, and says what's in it and what isn't; this vessel's engine writes it
+// (`vessel seed`), from what the vessel last committed.
 let seedForm = null;
 
 function generateSeed(vessel) {
@@ -536,43 +553,58 @@ function generateSeed(vessel) {
   panel.onDidDispose(() => { seedForm = null; });
   const home = os.homedir();
   const show = f => f.startsWith(home + path.sep) ? "~" + f.slice(home.length) : f;
-  const full = f => {
-    let file = path.resolve(String(f || "").trim().replace(/^~(?=\/|$)/, home));
-    return file.endsWith(".json") ? file : file + ".json";
+  const out = (f, engine) => {
+    const p = path.resolve(String(f || "").trim().replace(/^~(?=\/|$)/, home));
+    return path.join(path.dirname(p), seedName(p) + (engine ? ".seed" : ".json"));
   };
-  const describe = saveTo => {
+  const doc = vessel.doc || {}, s = vessel.shape;
+  const count = part => Object.keys(s[part] || {}).length;
+  const left = ["did", "home", "heartbeat", "owners"].filter(k => k in doc)
+    .concat(Object.entries(s.outputs || {}).filter(([, o]) => o && o.url).map(([id]) => `outputs.${id}.url`))
+    .concat(Object.entries(s.inputs || {}).filter(([, i]) => i && /^mailto:/i.test(String(i.url || ""))).map(([id]) => `inputs.${id}.url`));
+  const describe = (saveTo, engine) => {
     if (!String(saveTo || "").trim()) return { type: "described" };
-    const file = full(saveTo), name = path.basename(file, ".json");
-    return { type: "described", file: show(file), name, folder: show(path.join(path.dirname(file), name)),
-      bad: !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name), exists: fs.existsSync(file) };
+    const file = out(saveTo, engine), name = seedName(file);
+    const code = loopFiles(s.loops).filter(f => !(engine && f.file.startsWith("engine/") && fs.existsSync(path.join(vessel.root, f.file))));
+    return { type: "described", file: show(file), name, bad: !SEED_NAME.test(name), exists: fs.existsSync(file), engine,
+      parts: { keys: count("keys"), inputs: count("inputs"), loops: count("loops"), outputs: count("outputs") }, left, code };
   };
-  panel.webview.html = seedFormHtml(panel.webview, vessel.name, show(path.join(path.dirname(vessel.root), "my-new-vessel.json")));
+  const start = path.join(path.dirname(vessel.root), "my-new-vessel.json");
+  panel.webview.html = seedFormHtml(panel.webview, vessel.name, show(start));
   panel.webview.onDidReceiveMessage(async m => {
     if (m.type === "cancel") return panel.dispose();
-    if (m.type === "describe") return panel.webview.postMessage(describe(m.saveTo));
+    if (m.type === "describe") return panel.webview.postMessage(describe(m.saveTo, m.engine));
     if (m.type === "browse") {
       const picked = await vscode.window.showSaveDialog({ title: "Where should the seed go?", saveLabel: "Use this place",
-        defaultUri: vscode.Uri.file(full(m.saveTo)), filters: { "Seed (vessel.json)": ["json"] } });
+        defaultUri: vscode.Uri.file(out(m.saveTo, false)) });
       if (picked) panel.webview.postMessage({ type: "saveTo", path: show(picked.fsPath) });
       return;
     }
     if (m.type !== "save") return;
-    const d = describe(m.saveTo);
+    const d = describe(m.saveTo, m.engine);
     const fail = text => panel.webview.postMessage({ type: "error", text });
     if (!d.file) return fail("Say where the seed goes.");
-    if (d.bad) return fail(`${d.name}: the file name is the new vessel's folder name, so letters, digits, '.', '_' or '-'.`);
-    if (d.exists) return fail(`${d.file} already exists: pick another place, or spawn from that seed.`);
-    const file = full(m.saveTo);
-    try {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, JSON.stringify({ name: d.name }, null, 2) + "\n");
-    } catch (e) { return fail(e.message); }
-    panel.dispose();
-    await vscode.window.showTextDocument(vscode.Uri.file(file));
-    const pick = await vscode.window.showInformationMessage(`Seed written: ${d.file}`, "Spawn a vessel from it");
-    if (pick) spawnFrom(vessel, file);
+    if (d.bad) return fail(`${d.name}: a seed's name is the new vessel's folder name: lowercase letters, digits, '.', '_' or '-'.`);
+    if (d.exists) return fail(`${d.file} already exists: pick another place.`);
+    const file = out(m.saveTo, m.engine);
+    const args = [path.join(vessel.root, "engine", "vessel"), "seed", file, ...(m.engine ? ["--with-engine"] : [])];
+    const { execFile } = require("child_process");
+    execFile("python3", args, { cwd: vessel.root }, async (err, stdout, stderr) => {
+      const said = (stdout + stderr).trim().replace(/^vessel: /, "");
+      if (err && /invalid choice: 'seed'/.test(said)) {
+        return fail(`${vessel.name}'s engine is older than seeds. Bring in a newer one: copy engine/ from a fresh vessel ` +
+          "(vessel new), and commit it.");
+      }
+      if (err) return fail(said || err.message);
+      panel.dispose();
+      const shape = m.engine ? path.join(file, "vessel.json") : file;
+      await vscode.window.showTextDocument(vscode.Uri.file(shape));
+      const pick = await vscode.window.showInformationMessage(`Seed written: ${d.file}. Read it before you hand it over.`,
+        "Spawn a vessel from it");
+      if (pick) spawnFrom(vessel, file);
+    });
   });
-  panel.webview.postMessage(describe(path.join(path.dirname(vessel.root), "my-new-vessel.json")));
+  panel.webview.postMessage(describe(start, false));
 }
 
 function seedFormHtml(webview, name, saveTo) {
@@ -582,16 +614,20 @@ function seedFormHtml(webview, name, saveTo) {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
 <style nonce="${nonce}">${FORM_CSS}
   .pick { display: flex; gap: .5rem; } .pick input { flex: 1; }
+  .check { display: flex; gap: .5rem; align-items: baseline; } .check input { width: auto; }
   ul { margin: .3rem 0 0; padding-left: 1.2rem; } li { margin: .15rem 0; }
 </style></head><body>
-<h1>Generate a seed</h1>
-<p class="lead">A seed is what a new vessel starts from: a small vessel.json with only what's its own. Spawned from
-${esc(name)}, it gets the rest.</p>
+<h1>Generate a seed of ${esc(name)}</h1>
+<p class="lead">A copy of ${esc(name)}'s structure, for a new vessel to grow from. Hand it to whoever will plant it and take
+care of it: it's plain files, so they can read all of it first.</p>
 <form id="f" autocomplete="off">
   <label><span class="name">Save to</span>
     <span class="pick"><input id="saveTo" required value="${esc(saveTo)}" autofocus>
       <button class="secondary" type="button" id="browse">Choose…</button></span>
-    <span class="hint">Its file name is the new vessel's name, and its folder's.</span></label>
+    <span class="hint">Its name is the new vessel's name, and its folder's.</span></label>
+  <label class="check"><input id="engine" type="checkbox"><span><span class="name">Carry the engine</span>
+    <span class="hint">Adds ${esc(name)}'s engine/, its code. Whoever plants the seed plants it with their own engine
+    unless they choose to run this one, so leave it out unless the code is the point.</span></span></label>
   <div class="note" id="what" hidden></div>
   <div class="error" id="error" hidden></div>
   <div class="buttons"><button id="save" type="submit">Write the seed</button>
@@ -599,42 +635,51 @@ ${esc(name)}, it gets the rest.</p>
 </form>
 <script nonce="${nonce}">
   const vscode = acquireVsCodeApi();
+  const name = ${JSON.stringify(name).replace(/</g, "\\u003c")};
   const $ = id => document.getElementById(id);
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  const ask = () => vscode.postMessage({ type: "describe", saveTo: $("saveTo").value });
+  const ask = () => vscode.postMessage({ type: "describe", saveTo: $("saveTo").value, engine: $("engine").checked });
   $("saveTo").addEventListener("input", ask);
+  $("engine").addEventListener("change", ask);
   $("browse").addEventListener("click", () => vscode.postMessage({ type: "browse", saveTo: $("saveTo").value }));
   $("cancel").addEventListener("click", () => vscode.postMessage({ type: "cancel" }));
   $("f").addEventListener("submit", e => {
     e.preventDefault();
-    vscode.postMessage({ type: "save", saveTo: $("saveTo").value });
+    $("save").disabled = true;
+    vscode.postMessage({ type: "save", saveTo: $("saveTo").value, engine: $("engine").checked });
   });
   window.addEventListener("message", e => {
     const d = e.data;
     if (d.type === "saveTo") { $("saveTo").value = d.path; ask(); return; }
-    if (d.type === "error") { $("error").textContent = d.text; $("error").hidden = false; return; }
+    if (d.type === "error") { $("error").textContent = d.text; $("error").hidden = false; $("save").disabled = false; return; }
     if (d.type !== "described") return;
     $("error").hidden = true;
     if (!d.file) { $("what").hidden = true; $("save").disabled = true; return; }
+    const n = (k, one) => d.parts[k] + " " + (d.parts[k] === 1 ? one : one + "s");
     $("what").innerHTML =
       "<strong>What will happen</strong><ul>" +
-      "<li>Writes <code>" + esc(d.file) + "</code>, just this:<pre>" + esc(JSON.stringify({ name: d.name }, null, 2)) + "</pre></li>" +
-      "<li>Opens it, so you can add to it: <code>owners</code> (who answers for the new vessel; none yet otherwise), and a <code>home</code> (<code>ssh://user@host</code>) to run it on a server.</li>" +
-      "<li>Nothing else: no vessel yet. <strong>Spawn a vessel</strong> makes it from the seed, at <code>" + esc(d.folder) + "</code>.</li></ul>";
+      "<li>Writes <code>" + esc(d.file) + "</code>" + (d.engine ? ": a folder with its <code>vessel.json</code> and <code>engine/</code>" : "") + ", from " + esc(name) + " as last committed.</li>" +
+      "<li>In it: " + esc(name) + "'s shape, named <strong>" + esc(d.name) + "</strong>: " + n("keys", "key") + " (entries only, never secrets), " +
+        n("inputs", "input") + ", " + n("loops", "loop") + ", " + n("outputs", "output") + (d.engine ? "; and its engine, its code with it." : ".") + "</li>" +
+      "<li>Left out, as " + esc(name) + "'s own: " + (d.left.length ? d.left.map(x => "<code>" + esc(x) + "</code>").join(", ") : "nothing") +
+        ". Never its data, secrets or git history.</li>" +
+      d.code.map(c => "<li><code>loops." + esc(c.id) + "</code> runs <code>" + esc(c.file) + "</code>, which won't be in the seed: " +
+        (c.file.startsWith("engine/") ? "the engine that plants it needs it." : "its code isn't carried.") + "</li>").join("") +
+      "<li>Nothing else: no vessel yet. It's opened, to read before you hand it over. <strong>Spawn a vessel</strong> plants it.</li></ul>";
     $("what").hidden = false;
-    const problem = d.bad ? d.name + ": the file name is the new vessel's folder name, so letters, digits, '.', '_' or '-'."
-      : d.exists ? d.file + " already exists: pick another place, or spawn from that seed." : null;
+    const problem = d.bad ? d.name + ": a seed's name is the new vessel's folder name: lowercase letters, digits, '.', '_' or '-'."
+      : d.exists ? d.file + " already exists: pick another place." : null;
     if (problem) { $("error").textContent = problem; $("error").hidden = false; }
     $("save").disabled = !!problem;
   });
 </script></body></html>`;
 }
 
-// Spawn a vessel: a form for a seed and where the vessel goes, which says what will happen for that seed. Where: a
-// folder here, or a server (ssh://user@host[/folder]), which is written into the seed as its `home` (where the engine
-// reads it from), with the working copy next to the seed. The vessel is made by this vessel's engine,
-// `vessel new <seed> --dir <folder>`, so it's spawned from this one: in a terminal, so you see what it does and what
-// the new vessel still needs.
+// Spawn a vessel: plant a seed with this vessel's engine. A form for the seed (a <name>.json, or a <name>.seed/
+// folder) and where the vessel goes, which says what will happen. Where: a folder here, or a server
+// (ssh://user@host[/folder]), which is written into the seed as its `home` (where the engine reads it from), with the
+// working copy next to the seed. Run as `vessel new <seed> --dir <folder>` in a terminal, so you see what it does and
+// what the new vessel still needs. Nothing is read from the vessel the seed was made from.
 let spawnForm = null;
 
 function spawnFrom(vessel, file) {
@@ -646,34 +691,42 @@ function spawnFrom(vessel, file) {
   const home = os.homedir();
   const show = f => f.startsWith(home + path.sep) ? "~" + f.slice(home.length) : f;
   const full = f => path.resolve(String(f || "").trim().replace(/^~(?=\/|$)/, home));
+  // A seed's vessel.json: the file, or the one in its folder.
+  const shapeOf = p => fs.existsSync(p) && fs.statSync(p).isDirectory() ? path.join(p, "vessel.json") : p;
   // What a seed would make, for the form to explain (or why it can't be used).
   const describe = (seedPath, target) => {
     const out = { type: "described" };
     if (!String(seedPath || "").trim()) return out;
-    const file = full(seedPath);
+    const given = full(seedPath), file = shapeOf(given);
+    const isDir = file !== given;
+    if (isDir && !given.endsWith(".seed")) return { ...out, error: `${show(given)}: a seed folder is named <name>.seed, and holds the seed's vessel.json` };
     let seed;
     try { seed = JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) {
-      return { ...out, error: fs.existsSync(file) ? `${show(file)} isn't valid JSON: ${e.message}` : `No file at ${show(file)}` };
+      return { ...out, error: fs.existsSync(file) ? `${show(file)} isn't valid JSON: ${e.message}` : `No seed at ${show(given)}` };
     }
     if (!seed || typeof seed !== "object" || Array.isArray(seed)) return { ...out, error: `${show(file)} isn't a vessel.json: it's a JSON object` };
-    const folder = path.basename(file, ".json");
+    const folder = seedName(given);
     const t = String(target || "").trim();
     const server = /^ssh:\/\//.test(t) ? t : null;
     if (server && !SSH_HOME.test(server)) return { ...out, error: `${server}: a server is ssh://user@host, optionally with a folder (ssh://user@host/~/folder)` };
-    const into = t && !server ? full(t) : path.dirname(file);
+    const into = t && !server ? full(t) : path.dirname(given);
     const made = path.join(into, folder);
-    return { ...out, seed: show(file), name: seed.name || folder, folder, made: show(made), into: show(into),
+    const count = part => seed[part] && typeof seed[part] === "object" && !Array.isArray(seed[part]) ? Object.keys(seed[part]).length : 0;
+    return { ...out, seed: show(given), name: seed.name || folder, folder, made: show(made), into: show(into),
       exists: fs.existsSync(made), server, home: server || (typeof seed.home === "string" ? seed.home : null),
       replacesHome: !!server && typeof seed.home === "string" && seed.home !== server,
-      owners: Array.isArray(seed.owners) ? seed.owners.map(o => o && o.name).filter(Boolean) : [] };
+      owners: Array.isArray(seed.owners) ? seed.owners.map(o => o && o.name).filter(Boolean) : [],
+      parts: { keys: count("keys"), inputs: count("inputs"), loops: count("loops"), outputs: count("outputs") },
+      carries: isDir && fs.existsSync(path.join(given, "engine", "vessel")) ? show(path.join(given, "engine")) : null,
+      code: loopFiles(seed.loops).filter(f => !fs.existsSync(path.join(vessel.root, f.file)) || !f.file.startsWith("engine/")) };
   };
   panel.webview.html = spawnFormHtml(panel.webview, vessel.name);
   panel.webview.onDidReceiveMessage(async m => {
     if (m.type === "cancel") return panel.dispose();
     if (m.type === "describe") return panel.webview.postMessage(describe(m.seed, m.target));
     if (m.type === "browse") {
-      const picked = await vscode.window.showOpenDialog({ title: "Pick the seed", openLabel: "Use this seed",
-        defaultUri: vscode.Uri.file(path.dirname(vessel.root)), canSelectMany: false, filters: { "Seed (vessel.json)": ["json"] } });
+      const picked = await vscode.window.showOpenDialog({ title: "Pick the seed: a .json, or a .seed folder", openLabel: "Use this seed",
+        defaultUri: vscode.Uri.file(path.dirname(vessel.root)), canSelectMany: false, canSelectFiles: true, canSelectFolders: true });
       if (picked && picked.length) panel.webview.postMessage({ type: "seed", path: show(picked[0].fsPath) });
       return;
     }
@@ -683,9 +736,10 @@ function spawnFrom(vessel, file) {
     if (d.exists) return panel.webview.postMessage({ type: "error", text: `${d.made} already exists: pick another place.` });
     if (d.server) {   // the server goes in the seed, as its home: the seed then says where the vessel was made to run
       try {
-        const seed = JSON.parse(fs.readFileSync(full(m.seed), "utf8"));
+        const f = shapeOf(full(m.seed));
+        const seed = JSON.parse(fs.readFileSync(f, "utf8"));
         seed.home = d.server;
-        fs.writeFileSync(full(m.seed), JSON.stringify(seed, null, 2) + "\n");
+        fs.writeFileSync(f, JSON.stringify(seed, null, 2) + "\n");
       } catch (e) { return panel.webview.postMessage({ type: "error", text: e.message }); }
     }
     const t = vscode.window.createTerminal({ name: `spawn ${d.folder}`, cwd: vessel.root });
@@ -705,13 +759,14 @@ function spawnFormHtml(webview, name) {
   .pick { display: flex; gap: .5rem; } .pick input { flex: 1; }
   ul { margin: .3rem 0 0; padding-left: 1.2rem; } li { margin: .15rem 0; }
 </style></head><body>
-<h1>Spawn a vessel from ${esc(name)}</h1>
-<p class="lead">A new vessel, made from a seed (a small vessel.json with what's its own) and from ${esc(name)} (the rest).</p>
+<h1>Spawn a vessel</h1>
+<p class="lead">Plant a seed: a new vessel made from the seed alone, with ${esc(name)}'s engine. You become the one who takes
+care of it.</p>
 <form id="f" autocomplete="off">
   <label><span class="name">Seed</span>
     <span class="pick"><input id="seed" required placeholder="~/vessels/my-new-vessel.json" autofocus>
       <button class="secondary" type="button" id="browse">Choose…</button></span>
-    <span class="hint">Its file name is the new vessel's folder name. Write one with Generate a seed.</span></label>
+    <span class="hint">A <code>.json</code>, or a <code>.seed</code> folder. Its name is the new vessel's folder name. Make one with Generate a seed, or get one from someone.</span></label>
   <label><span class="name">Target location</span><input id="target" placeholder="the seed's folder">
     <span class="hint">Where the new vessel goes: a folder (empty: next to the seed), or a server you can SSH to
     (<code>ssh://user@host</code>).</span></label>
@@ -744,12 +799,16 @@ function spawnFormHtml(webview, name) {
     if (!d.seed) { $("what").hidden = true; $("go").disabled = true; return; }
     if (d.error) { $("what").hidden = true; $("go").disabled = true; $("error").textContent = d.error; $("error").hidden = false; return; }
     const owners = d.owners.length ? d.owners.map(esc).join(", ") : "none yet: add them to its vessel.json afterwards";
+    const n = (k, one) => d.parts[k] + " " + (d.parts[k] === 1 ? one : one + "s");
     $("what").innerHTML =
       "<strong>What will happen</strong><ul>" +
       "<li>Makes <code>" + esc(d.made) + "</code>: a new vessel named <strong>" + esc(d.name) + "</strong>, in its own git repository.</li>" +
       "<li>Its own identity (a new DID) and heartbeat. Its owners, from the seed: " + owners + ".</li>" +
-      "<li>From " + esc(name) + ", as last committed: its engine, inputs, loops and outputs, and its keys as entries, without their secrets.</li>" +
-      "<li>Never " + esc(name) + "'s data, secrets or git history.</li>" +
+      "<li>From the seed, and nothing else: " + n("keys", "key") + " (you give each its secret), " + n("inputs", "input") + ", " +
+        n("loops", "loop") + ", " + n("outputs", "output") + ".</li>" +
+      "<li>Its engine: " + esc(name) + "'s, as it is now, its code with it.</li>" +
+      (d.carries ? "<li>The seed carries an engine (<code>" + esc(d.carries) + "</code>): not used. To plant with it instead, read it, then run its own <code>vessel new</code>.</li>" : "") +
+      d.code.map(c => "<li><code>loops." + esc(c.id) + "</code> runs <code>" + esc(c.file) + "</code>, which " + esc(name) + "'s engine doesn't have: you'll give it the code.</li>").join("") +
       (d.home
         ? "<li>Runs on <code>" + esc(d.home) + "</code>: set up there and turned on. <code>" + esc(d.made) + "</code> is your working copy.</li>" +
           (d.server ? "<li>Writes <code>&quot;home&quot;: &quot;" + esc(d.server) + "&quot;</code> into the seed" +

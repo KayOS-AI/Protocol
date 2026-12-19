@@ -1,4 +1,4 @@
-"""Making vessels: `new`, from the template or spawned from another vessel."""
+"""Making vessels: `seed`, a copy of a vessel's structure, and `new`, which plants a seed."""
 import json
 import os
 import random
@@ -89,7 +89,7 @@ SKIP = {"__pycache__", ".DS_Store"}
 def engine_files():
     """What `new` puts in a vessel's engine/ when it's made from the toolkit: {path in engine/: (bytes, mode)}.
     The whole engine folder (the entry point, core/, the template), the schema, and, written into
-    core/common.py, the version it came from. A vessel spawned from another gets its parent's engine/ instead."""
+    core/common.py, the version it came from. Run from a vessel's own engine, it's that engine: the one that plants."""
     files = {}
     for f in sorted(ENGINE.rglob("*")):
         rel = f.relative_to(ENGINE)
@@ -147,7 +147,7 @@ def genesis(a, identity, folder, root):
     schema = schema_file() or KIT.parent / SCHEMA
     dirty = "" if ENGINE_FROM else git("status", "--porcelain", "--", ".")
     commit = "" if ENGINE_FROM else git("rev-parse", "HEAD")
-    seed = Path(a.identity).expanduser().resolve() if a.identity else None
+    seed = a.seed_file
     server = server_of(identity, folder)
     rows = [
         ("When", f"{time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(now))} "
@@ -165,22 +165,18 @@ def genesis(a, identity, folder, root):
         ("Shape", f"`vessel.json` version {identity.get('version') or '?'}"),
         ("Schema", f"`{SCHEMA}`, SHA-256 `{sha(schema.read_bytes())}`" if schema.is_file() else "none"),
         ("Validator", validator),
-        ("Engine", "none: only the shape was copied (--shape-only)" if a.shape_only else
-                   f"`{a.engine_version or 'unrecorded'}`" + (", the parent's" if a.parent else "")),
+        ("Engine", "none: only the shape (--shape-only)" if a.shape_only else
+                   f"`{a.engine_version or 'unrecorded'}`, the engine that planted it" +
+                   (": the seed's own" if a.own_engine else "")),
+        ("Seed's engine", "none" if not a.carried else "used" if a.own_engine else
+                          "carried by the seed, not used"),
         ("Toolkit", f"none: made by a vessel's own engine, `{ENGINE}`" if ENGINE_FROM else
                     f"`{KIT}`, commit `{commit or 'unknown'}`" + (f" on `{git('rev-parse', '--abbrev-ref', 'HEAD')}`"
                     if commit else "") + (", with uncommitted changes" if dirty else "")),
         ("Toolkit remote", "—" if ENGINE_FROM else f"`{git('remote', 'get-url', 'origin')}`" if git("remote") else "none"),
         ("Template", f"`{TEMPLATE}`"),
     ]
-    if a.parent:   # spawned: its parent, in place of the template's sections
-        p = a.parent
-        rows[-1:] = [("Parent", f"`{p['did']}`" + (f" ({p['name']})" if p["name"] else "")),
-                     ("Parent commit", f"`{p['commit']}`, read from `{p['where']}`"),
-                     ("Inherited", "the parent's shape, its vessel.json less its `did` and `home`, as the seed "
-                                   "under this one" + ("" if a.shape_only else "; and its engine, engine/, with its "
-                                   "code") + ". README and editor look: from the template")]
-    out = [f"Made by `vessel new`" + (", spawned from another vessel." if a.parent else "."), "",
+    out = ["Made by `vessel new`" + (", planted from a seed." if seed else "."), "",
            "| | |", "|---|---|"] + [f"| {k} | {v.replace('|', chr(92) + '|')} |" for k, v in rows]
     if seed:
         out += ["", "<details><summary>Original seed JSON file</summary>", "", "```json",
@@ -188,12 +184,43 @@ def genesis(a, identity, folder, root):
     return "\n".join(out)
 
 
+# --- seed --------------------------------------------------------------------------------------------------------
+
 # A parent's files that are neither its shape nor its engine: made fresh for every vessel, or not the vessel's.
 FRESH = {".git", "README.md", "AGENTS.md", ".vscode"}
-# What's this one vessel's own, not its shape: a child can't share it. It gets its own `did`, its own `home` from
-# its seed or none, its own `heartbeat`, and its own `owners` from its seed: who can act on the parent isn't who
-# can act on the child.
+# What's this one vessel's own, not its shape: a seed never carries it. A planted vessel gets its own `did`, its own
+# `home` (or none), its own `heartbeat`, and its own `owners`: who can act on the parent isn't who can act on the child.
 OWN = ("did", "home", "heartbeat", "owners")
+# A seed that carries its engine is a folder, <name>.seed/, holding its vessel.json and engine/. Without, <name>.json.
+SEED_DIR = ".seed"
+
+
+def seed_name(path):
+    """A seed's vessel name: its file's name less .json, or its folder's less .seed."""
+    name = Path(path).name
+    for ext in (".json", SEED_DIR):
+        if name.endswith(ext):
+            return name[:-len(ext)]
+    return name
+
+
+def loop_files(shape):
+    """The files the loops an engine runs (`runs-on` server or cron) name in their `run`: {loop id: [paths]}. A
+    path is relative to the vessel's folder, e.g. engine/digest.py, alone or in a command."""
+    out = {}
+    for id_, loop in (shape.get("loops") or {}).items():
+        if not isinstance(loop, dict) or loop.get("runs-on", "server") not in ("server", "cron"):
+            continue
+        run_ = str(loop.get("run", ""))
+        try:
+            words = shlex.split(run_)
+        except ValueError:
+            words = run_.split()
+        files = [w for w in words if ("/" in w or w == run_.strip()) and "://" not in w
+                 and not w.startswith(("/", "-", "$", "~"))]
+        if files:
+            out[id_] = files
+    return out
 
 
 def fetch_parent(source, tmp):
@@ -207,110 +234,157 @@ def fetch_parent(source, tmp):
     else:
         root = find_root(source)
         if subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True).returncode:
-            die(f"{root} has nothing committed: a child inherits what its parent committed")
+            die(f"{root} has nothing committed: a seed is made from what a vessel last committed")
         if subprocess.run(["git", "-C", str(root), "status", "--porcelain"], capture_output=True, text=True).stdout:
-            print(f"(Uncommitted changes in {root} aren't inherited: only what it last committed.)")
+            print(f"(Uncommitted changes in {root} aren't in the seed: only what it last committed.)")
         url, where = f"file://{root}", str(root)
     r = subprocess.run(["git", "clone", "-q", "--depth", "1", url, str(tmp)], capture_output=True, text=True)
     if r.returncode:
-        die(f"can't read the parent at {where}: {r.stderr.strip()}")
+        die(f"can't read the vessel at {where}: {r.stderr.strip()}")
     try:
         doc = json.loads((tmp / SHAPE).read_text())
     except (OSError, json.JSONDecodeError) as e:
-        die(f"the parent at {where} has no readable {SHAPE} ({e})")
+        die(f"the vessel at {where} has no readable {SHAPE} ({e})")
     if not isinstance(doc, dict) or doc.get("version") != VERSION:
-        die(f"the parent's {SHAPE} is version {doc.get('version') if isinstance(doc, dict) else '?'}; this toolkit "
-            f"makes {VERSION}: spawn it with an engine that makes {doc.get('version') if isinstance(doc, dict) else 'that'}")
+        die(f"the vessel's {SHAPE} is version {doc.get('version') if isinstance(doc, dict) else '?'}; this engine "
+            f"reads {VERSION}: make its seed with an engine that reads that")
     commit = subprocess.run(["git", "-C", str(tmp), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     return doc, commit, where
 
 
-def inherit(parent, seed):
-    """The parent's vessel.json as a seed: all of it but what names the parent itself (OWN). Returns it, and what
-    the child still needs, one line each: its own secrets, and the addresses it has from the parent (outputs'
-    `url`, a mail input's address) unless the seed gives its own."""
+def seed_shape(parent, name):
+    """A vessel's vessel.json as a seed named `name`: all of it but what's the vessel's own (OWN, and the addresses
+    that are its own: its outputs' `url`, a mail input's address). Returns the seed, and what was left out."""
     shape = {k: v for k, v in parent.items() if k not in OWN and k != "$schema"}
-    needs = []
-    if parent.get("owners") and not seed.get("owners"):
-        needs.append("owners: none yet (not the parent's); say who can act on it")
-    if parent.get("home") and "home" not in seed:
-        needs.append(f"home: none (the parent's: {parent['home']}); it runs where its folder is until you give it one")
-    for section, field, what in (("keys", "secret", None), ("inputs", "url", "mailto:"), ("outputs", "url", "")):
-        if section in seed or not isinstance(parent.get(section), dict):
+    left = [f"`{k}`" for k in OWN if k in parent]
+    for section, own in (("outputs", lambda url: True), ("inputs", lambda url: str(url).lower().startswith("mailto:"))):
+        if not isinstance(shape.get(section), dict):
             continue
-        for id_, item in parent[section].items():
-            if not isinstance(item, dict) or field not in item:
-                continue
-            if section == "keys":
-                needs.append(f"keys.{id_}: its own secret (vessel key {id_}, where the vessel runs: the loops that "
-                             "read it start then)")
-            elif str(item[field]).lower().startswith(what):
-                needs.append(f"{section}.{id_}.url: still the parent's ({item[field]})")
-    return shape, needs
+        items = {}
+        for id_, item in shape[section].items():
+            if isinstance(item, dict) and "url" in item and own(item["url"]):
+                item = {k: v for k, v in item.items() if k != "url"}
+                left.append(f"`{section}.{id_}.url`")
+            items[id_] = item
+        shape[section] = items
+    shape["name"] = name
+    return shape, left
+
+
+def cmd_seed(a):
+    """Generate a seed from a vessel, as it last committed: its shape less what's its own, and with --with-engine its
+    engine. Plain files, for whoever will plant it (`vessel new`) to read first: never its data, secrets or history."""
+    source = a.parent_from or (str(KIT) if ENGINE_FROM else None)
+    if not source:
+        die("a seed is made from a vessel: run its own engine, in it (python3 engine/vessel seed …), or give --from")
+    name = seed_name(a.out)
+    if not NAME.fullmatch(name):
+        die(f"`{name}`: a seed's name is the new vessel's folder name: lowercase letters, digits, '.', '_' or '-'")
+    out = Path(a.out).expanduser().resolve().parent / (name + (SEED_DIR if a.with_engine else ".json"))
+    if out.exists():
+        die(f"{out} already exists")
+    import tempfile
+    import atexit
+    tmp = Path(tempfile.mkdtemp(prefix="vessel-seed-"))
+    atexit.register(shutil.rmtree, tmp, True)
+    checkout = tmp / "parent"
+    parent, commit, where = fetch_parent(source, checkout)
+    shape, left = seed_shape(parent, name)
+    template = json.loads((TEMPLATE / SHAPE).read_text())
+    doc = in_order({"$schema": template["$schema"], **shape})
+    if a.with_engine:
+        if not (checkout / "engine").is_dir():
+            die(f"the vessel at {where} has no engine/ to carry")
+        out.mkdir(parents=True)
+        write_json(out / SHAPE, doc, SHAPE_LEVELS)
+        shutil.copytree(checkout / "engine", out / "engine", ignore=shutil.ignore_patterns(*SKIP))
+    else:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        write_json(out, doc, SHAPE_LEVELS)
+    print(f"Wrote {out}: a seed of {parent.get('name') or parent.get('did')} ({where}, commit {commit[:12]}).")
+    print("  In it: its shape (keys as entries, never their secrets)" + (", and its engine, engine/." if a.with_engine
+          else ". No engine: whoever plants it plants it with theirs."))
+    print(f"  Left out, as the vessel's own: {', '.join(left) or 'nothing'}. Never its data, secrets or git history.")
+    for id_, files in loop_files(doc).items():
+        for f in files:
+            if not (a.with_engine and (out / f).exists()):
+                print(f"  loops.{id_} runs {f}, which isn't in the seed" + (": the engine that plants it needs it"
+                      if f.startswith("engine/") else ": its code isn't carried (only engine/ is, with --with-engine)"))
+    print(f"Read it, then hand it over: it's planted with `vessel new {out}`.")
+
+
+# --- new ---------------------------------------------------------------------------------------------------------
+
+def read_seed(arg):
+    """A seed: a <name>.json, or a <name>.seed/ folder with its vessel.json (and engine/, if it carries one).
+    Returns (the vessel.json, the vessel's name, its contents, the engine it carries or None)."""
+    given = Path(arg).expanduser().resolve()
+    if given.is_dir() and not given.name.endswith(SEED_DIR):
+        die(f"{given}: a seed folder is named <name>{SEED_DIR}, and holds the seed's {SHAPE}")
+    file = given / SHAPE if given.is_dir() else given
+    if not file.is_file():
+        die(f"no seed at {given}")
+    try:
+        doc = json.loads(file.read_text())
+    except json.JSONDecodeError as e:
+        die(f"{file} isn't valid JSON: {e}")
+    if not isinstance(doc, dict):
+        die(f"{file} isn't a vessel.json: it's a JSON object")
+    engine = given / "engine" if given.is_dir() and (given / "engine").is_dir() else None
+    return file, seed_name(given), doc, engine
+
+
+def plant_needs(seed, root):
+    """What a vessel planted from `seed`, at `root`, still needs, one line each: owners, its keys' secrets, the code
+    its loops name."""
+    needs = []
+    if not seed.get("owners"):
+        needs.append("owners: none yet; say who answers for it, in vessel.json")
+    for id_, key in (seed.get("keys") or {}).items():
+        if isinstance(key, dict) and "secret" in key:
+            needs.append(f"keys.{id_}: its own secret (vessel key {id_}, where the vessel runs: the loops that read it "
+                         "start then)")
+    for id_, files in loop_files(seed).items():
+        for f in files:
+            if not (root / f).exists():
+                needs.append(f"loops.{id_}: runs {f}, which isn't here: give it the code, and commit it")
+    return needs
 
 
 def cmd_new(a):
-    if ENGINE_FROM and not a.parent_from:   # a vessel's own engine makes vessels like the vessel it's in
-        a.parent_from = str(KIT)
+    """Plant a seed: a new vessel from the seed alone, with this engine. Nothing is read from the vessel the seed was
+    made from."""
+    a.carried = None
     if a.identity:
-        seed = Path(a.identity).expanduser()
-        if not seed.is_file():
-            die(f"no seed file at {seed}")
-        try:
-            identity = json.loads(seed.read_text())
-        except json.JSONDecodeError as e:
-            die(f"{seed} isn't valid JSON: {e}")
-        if not isinstance(identity, dict):
-            die(f"{seed} isn't a vessel.json: it's a JSON object")
-        folder = seed.stem
+        seed, folder, identity, a.carried = read_seed(a.identity)
+        a.seed_file, base = seed, Path(a.identity).expanduser().resolve().parent
     elif sys.stdin.isatty():
         folder, identity = identity_from_questions()
+        a.seed_file, base = None, Path.cwd()
     else:
-        die("give a seed file: vessel new <name>.json")
+        die("give a seed: vessel new <name>.json (or <name>.seed/)")
+    seed_doc = identity
 
     # The template's vessel.json fills in whatever the seed leaves out (its version, the empty sections, the status
     # page); what the seed says wins, a whole field at a time. Without a `did`, the vessel gets a did:local.
-    # Spawned from a parent, the parent's vessel.json is a seed too, under this one: the child is shaped like it.
     template = json.loads((TEMPLATE / SHAPE).read_text())
-    a.parent = None
-    if a.parent_from:
-        import tempfile
-        import atexit
-        tmp = Path(tempfile.mkdtemp(prefix="vessel-parent-"))
-        atexit.register(shutil.rmtree, tmp, True)   # gone when `new` ends, made or not
-        checkout = tmp / "parent"
-        parent, commit, where = fetch_parent(a.parent_from, checkout)
-        shape, needs = inherit(parent, identity)
-        template.update(shape)
-        a.parent = {"did": parent.get("did"), "name": parent.get("name"), "commit": commit, "where": where,
-                    "checkout": checkout, "needs": needs,
-                    "left": sorted(f.name + ("/" if f.is_dir() else "") for f in checkout.iterdir()
-                                   if f.name not in FRESH | {SHAPE, "engine"})}
-    # Its engine: the parent's (as committed), or, made from the template, the toolkit's. None with --shape-only.
-    if a.shape_only:
-        a.engine_version = None
-    elif a.parent:
-        a.engine_version = engine_version_in(a.parent["checkout"] / "engine")
-    else:
-        a.engine_version = engine_version()
-    seeded_outputs = "outputs" in identity
+    a.engine_version = None if a.shape_only else engine_version()
+    a.own_engine = bool(a.carried) and a.carried.resolve() == ENGINE
     identity = in_order({**template, **identity})
     a.made_did = "did" not in identity
-    # Its heartbeat: next to its status page, public if the seed gave that page an https:// url of its own (a url it
-    # has from its parent is still the parent's), else on its own machine.
+    # Its heartbeat: next to its status page, public if that page has an https:// url, else on its own machine.
     if "heartbeat" not in identity:
-        beat = heartbeat_url(identity, public=seeded_outputs or not a.parent)
+        beat = heartbeat_url(identity)
         if beat:
             identity["heartbeat"] = beat
     identity.setdefault("did", local_did())
     identity["$schema"] = template["$schema"]   # the vessel's own copy, whatever schema the seed was written against
     identity = in_order(identity)
     if not NAME.fullmatch(folder):
-        die(f"`{folder}`: the vessel's folder is named after its seed file, so the file's name is lowercase letters, "
-            "digits, '.', '_' or '-' (then .json)")
-    # The vessel's folder goes next to its seed file (or here, without one), unless --dir says otherwise.
-    base = a.dir or (Path(a.identity).expanduser().parent if a.identity else Path.cwd())
-    root = Path(base).expanduser().resolve() / folder
+        die(f"`{folder}`: the vessel's folder is named after its seed, so the seed's name is lowercase letters, "
+            "digits, '.', '_' or '-' (then .json, or .seed for a folder)")
+    # The vessel's folder goes next to its seed (or here, without one), unless --dir says otherwise.
+    root = Path(a.dir or base).expanduser().resolve() / folder
     if root.exists():
         die(f"{root} already exists")
     server = server_of(identity, folder)
@@ -327,24 +401,25 @@ def cmd_new(a):
     look.write_text(fill_look(look.read_text(), random.choice(PALETTE)))
     write_json(root / SHAPE, identity, SHAPE_LEVELS)
     # The vessel carries its engine, in plain sight, so nothing needs installing: not in the editor, and not on the
-    # server. Shape and engine together make a vessel ready to run; the shape alone, one to build an engine for.
+    # server. It's the engine that planted it: this one. Shape and engine together make a vessel ready to run; the
+    # shape alone, one to build an engine for.
     if not a.shape_only:
-        if a.parent:
-            if (a.parent["checkout"] / "engine").is_dir():
-                shutil.copytree(a.parent["checkout"] / "engine", root / "engine")
-        else:
-            copy_engine(root)
+        copy_engine(root)
     run("git", "init", "-q", "-b", "main", cwd=root)
     run("git", "add", "-A", cwd=root)
     run("git", "commit", "-q", "-m", f"A new vessel: {identity.get('name') or folder}", cwd=root)
     print(f"Made {root}  ({identity['did']})")
-    if a.parent:
-        print(f"Spawned from {a.parent['name'] or a.parent['did']} ({a.parent['where']}, commit {a.parent['commit'][:12]})."
-              + ("" if not a.parent["needs"] else " What it had that this one still needs:"))
-        for n in a.parent["needs"]:
+    if a.engine_version:
+        which = "the seed's own engine" if a.own_engine else "this engine"
+        print(f"Planted with {which} ({a.engine_version}).")
+    if a.carried and not a.own_engine:
+        print(f"The seed carries an engine ({a.carried}): not used. To plant with it, read it, then run its own: "
+              f"python3 {a.carried / 'vessel'} new {a.carried.parent}")
+    needs = plant_needs(seed_doc, root)
+    if needs:
+        print("What it still needs:")
+        for n in needs:
             print(f"  {n}")
-        if a.parent["left"]:
-            print(f"Not copied: {', '.join(a.parent['left'])}: neither its shape (vessel.json) nor its engine (engine/).")
     if not (root / "engine" / "vessel").is_file():
         print("It has no engine: only its shape. Give it one (engine/), or run one against it.")
 

@@ -9,21 +9,26 @@ A vessel is three things:
     shape says what's there (a key's `secret`, an item's `stores`).
 The shape alone is enough to rebuild a vessel; the shape and its engine make one ready to run.
 
-  vessel new [<name>.json] [--dir DIR] [--from VESSEL] [--shape-only]
-      Make a new vessel from a seed: a vessel.json, as much of it as you have, named <name>.json. The file name is
-      the vessel's name; the template fills in what the seed leaves out. If it has a `home` (ssh://user@host, the
-      folder defaulting to ~/vessel), the
-      vessel's running copy is made on that machine and pushed to (`git push vessel`), and turned on there. The SSH keys that can log in there are
-      compared with the owners' ways in (their `public-key`s): any the owners don't declare is reported as drift.
-      Without a file, it asks for what the file would hold. The vessel's folder, <name>/, is made next to the
-      seed (or in the current folder without one), or in DIR.
-      --from VESSEL (a vessel's folder, or its home: ssh://user@host[/folder]) spawns it from that vessel, as last
-      committed there: the parent's vessel.json is a seed under this one, all of it but its `did` (the child gets
-      its own), `home` and `owners` (the seed's, or none); and the parent's engine/, its code with it. --shape-only: the
-      shape alone, no engine. Never its contents (data, secrets) or its git history. `new` lists what the child
-      still needs: its own secrets, and the addresses that are still the parent's. The README records the parent.
-      A vessel's own engine makes vessels too (python3 engine/vessel new <name>.json): without --from, they're
-      spawned from the vessel it's in. The engine carries its template (engine/template/) for that.
+  vessel seed <name>.json [--from VESSEL] [--with-engine]
+      Generate a seed: a copy of a vessel's structure for a new vessel to grow from, to hand to whoever will plant
+      it and take care of it. Made from the vessel this engine is in (or --from: a vessel's folder, or its home,
+      ssh://user@host[/folder]), as it last committed: its vessel.json, less what's the vessel's own (its `did`,
+      `home`, `heartbeat`, `owners`, its outputs' `url`s and a mail input's address), named <name>. Its keys as
+      entries, never their secrets. Never its data or git history. --with-engine: its engine/ too, and the seed is
+      a folder, <name>.seed/, holding vessel.json and engine/. A seed is plain files: read it before planting it.
+
+  vessel new [<seed>] [--dir DIR] [--shape-only]
+      Plant a seed: make a new vessel from it, and from nothing else, with this engine. The seed is a vessel.json,
+      as much of it as you have, named <name>.json (from `vessel seed`, or written by hand), or a <name>.seed/
+      folder. The name is the vessel's; the template fills in what the seed leaves out. The engine that runs `new`
+      is the one the vessel gets, its code with it: a seed's own engine is used only by running it (python3
+      <name>.seed/engine/vessel new <name>.seed). --shape-only: no engine. If the seed has a `home`
+      (ssh://user@host, the folder defaulting to ~/vessel), the vessel's running copy is made on that machine and
+      pushed to (`git push vessel`), and turned on there. The SSH keys that can log in there are compared with the
+      owners' ways in (their `public-key`s): any the owners don't declare is reported as drift. Without a seed, it
+      asks for what one would hold. The vessel's folder, <name>/, is made next to the seed (or in the current
+      folder without one), or in DIR. `new` lists what the vessel still needs: owners, its keys' secrets, the code
+      its loops name. The README records how it began.
 
   vessel run [DIR]                      (the engine)
       Run the vessel's loops until stopped: `every` and `cron` on a schedule, `changes` when files do. Picks up every change to the vessel's files (a push) within seconds. While it runs,
@@ -37,7 +42,7 @@ The shape alone is enough to rebuild a vessel; the shape and its engine make one
       ON or OFF, each loop's last run, problems and drift. From an owner's machine it asks the server.
 
   Changes from elsewhere (a newer engine, someone's loop): there's no command for taking them. Spawn a fresh
-  vessel from where they are (vessel new --from …, or from the toolkit, the hosted reference), and, to compare like
+  vessel from where they are (a seed of that vessel, or the toolkit, the hosted reference), and, to compare like
   with like, one from this vessel too; then bring over what you want, by hand, and commit it. A fresh vessel is
   also a place to try a change first. A running engine notices a new copy of itself and restarts.
 
@@ -69,7 +74,7 @@ from .shape import check, load_shape, located
 from .did import cmd_did
 from .mail import cmd_mail_in, cmd_mail_owners
 from .keys import cmd_key
-from .make import cmd_new
+from .make import cmd_new, cmd_seed
 from .run import cmd_off, cmd_on, cmd_run, cmd_status
 
 def cmd_check(a):
@@ -102,12 +107,17 @@ def cmd_check(a):
 def main():
     p = argparse.ArgumentParser(prog="vessel", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    n = sub.add_parser("new", help="make a new vessel")
-    n.add_argument("identity", nargs="?", help="the seed: a vessel.json named <name>.json")
-    n.add_argument("--dir", help="where to make the vessel's folder (default: next to the seed file)")
-    n.add_argument("--shape-only", action="store_true", help="spawn the shape alone: no engine")
-    n.add_argument("--from", dest="parent_from", metavar="VESSEL",
-                   help="spawn it from this vessel (its folder, or its home: ssh://user@host[/folder]), not the template")
+    sd = sub.add_parser("seed", help="generate a seed: a copy of a vessel's structure, for someone to plant")
+    sd.add_argument("out", help="where to write it: <name>.json (or <name>.seed/ with --with-engine)")
+    sd.add_argument("--from", dest="parent_from", metavar="VESSEL",
+                    help="the vessel to make it from (its folder, or its home: ssh://user@host[/folder]); "
+                         "default: the one this engine is in")
+    sd.add_argument("--with-engine", action="store_true", help="carry the vessel's engine/ too, in a <name>.seed/ folder")
+    sd.set_defaults(fn=cmd_seed)
+    n = sub.add_parser("new", help="plant a seed: make a new vessel from it, with this engine")
+    n.add_argument("identity", nargs="?", help="the seed: <name>.json, or a <name>.seed/ folder")
+    n.add_argument("--dir", help="where to make the vessel's folder (default: next to the seed)")
+    n.add_argument("--shape-only", action="store_true", help="plant the shape alone: no engine")
     n.set_defaults(fn=cmd_new)
     c = sub.add_parser("check", help="check the shape and say what's next")
     c.add_argument("dir", nargs="?", default=".")
