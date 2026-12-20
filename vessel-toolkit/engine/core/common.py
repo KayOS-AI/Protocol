@@ -204,6 +204,9 @@ def now_iso(t=None):
 
 
 def expand(path, root):
+    """A path as the shape writes it: `$VESSEL_DATA/…` (in this vessel's data here), `~/…`, or in the vessel's folder."""
+    if path == DATA.rstrip("/") or path.startswith(DATA):
+        return str(data_dir(name_of(root)) / path[len(DATA):])
     return str(Path(path).expanduser()) if path.startswith("~") else str(root / path)
 
 
