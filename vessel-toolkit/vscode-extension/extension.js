@@ -5,7 +5,8 @@
 //   - in the status bar: the vessel's name with a pink heart that beats while it's alive; OFF when it's not. Read
 //     every second from the vessel's `heartbeat` (vessel.json), whose site a click on the name opens (the heart: the heartbeat itself);
 //   - in the Vessel sidebar, two views: Shape, what the vessel is (owners, keys, inputs, loops, outputs,
-//     each loop's last run and what it stores; click to open it in vessel.json), and Actions, what you can do (the tasks in its .vscode/tasks.json;
+//     each loop's last run and what it stores; click to open it in vessel.json; right-click a loop, or its ▶,
+//     to run it now), and Actions, what you can do (the tasks in its .vscode/tasks.json;
 //     click one to run it).
 // It runs where the vessel's files are (extensionKind "workspace"): on your machine for a local vessel, on the
 // server through Remote-SSH. A heartbeat only counts if it names this vessel.
@@ -267,6 +268,7 @@ class Shape {
         if (l["last-exit"] && l["last-exit"] !== 0) it.iconPath = new vscode.ThemeIcon("error");
       }
       it.tooltip = t.note || id;
+      if (node.part === "loops") { it.contextValue = "loop"; it.loop = id; }
       // What it keeps in the vessel's data folder (its `stores`), as the engine last measured it.
       const stored = Object.entries((report && report.data) || {}).filter(([, d]) => d.by === `${node.part}.${id}`);
       if (stored.length && node.part !== "keys") {
@@ -528,6 +530,34 @@ const seedName = p => path.basename(p).replace(/\.(json|seed)$/, "");
 const SEED_NAME = /^[a-z0-9][a-z0-9._-]*$/;
 
 // The files the loops an engine runs (`runs-on` server or cron) name in their `run`, as the engine reads them.
+// ---- run a loop now ---------------------------------------------------------------------------------------------
+
+// The engine runs it, not the extension: `vessel run-now <loop>` asks the running engine to start it as if it were
+// due (its log, its last run, its schedule), and says whether it did. A loop from the Shape view (right-click, or
+// its ▶), or, from the command palette, one picked from the list.
+async function runLoopNow(vessel, node, refresh) {
+  const ids = Object.keys(vessel.shape.loops || {});
+  const id = node && node.loop ? node.loop :
+    ids.length ? await vscode.window.showQuickPick(ids, { placeHolder: "Which loop to run now?" }) : null;
+  if (!ids.length) return vscode.window.showInformationMessage(`${vessel.name} has no loops.`);
+  if (!id) return;
+  const { execFile } = require("child_process");
+  execFile("python3", ["engine/vessel", "run-now", id], { cwd: vessel.root, timeout: 30000 }, (err, stdout, stderr) => {
+    const said = (stdout + "\n" + stderr).trim().split("\n").filter(Boolean).pop() || "";
+    if (/invalid choice: 'run-now'/.test(stderr)) {
+      vscode.window.showErrorMessage(`${vessel.name}'s engine can't run a loop on request: it has no \`vessel run-now\` (its engine is older than this extension).`);
+    } else if (err) {
+      vscode.window.showErrorMessage(said.replace(/^vessel: /, "") || `${id}: ${err.message}`);
+    } else {
+      vscode.window.showInformationMessage(`${id}: running now`, "Open Log").then(pick => {
+        const m = said.match(/its log: (.*)\)$/);
+        if (pick && m) vscode.window.showTextDocument(vscode.Uri.file(m[1]), { preview: true });
+      });
+    }
+    refresh();
+  });
+}
+
 function loopFiles(loops) {
   const out = [];
   for (const [id, l] of Object.entries(loops || {})) {
@@ -870,6 +900,7 @@ function activate(context) {
     vscode.commands.registerCommand("vessel.openFile", node => node && node.json &&
       vscode.commands.executeCommand(node.json.command, ...node.json.arguments)),
     vscode.commands.registerCommand("vessel.addKey", () => vessel && addKey(vessel, load)),
+    vscode.commands.registerCommand("vessel.runLoopNow", node => vessel && runLoopNow(vessel, node, () => shape.changed.fire())),
     vscode.commands.registerCommand("vessel.generateSeed", () => vessel && generateSeed(vessel)),
     vscode.commands.registerCommand("vessel.spawn", uri => vessel && spawnFrom(vessel, uri && uri.fsPath)),
     vscode.commands.registerCommand("vessel.check", () => {
