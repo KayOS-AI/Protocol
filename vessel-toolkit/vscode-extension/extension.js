@@ -399,10 +399,12 @@ const FORM_CSS = `
   .lead { color: var(--vscode-descriptionForeground); margin: 0 0 1.5rem; }
   label { display: block; margin: 0 0 1rem; }
   .name { display: block; font-weight: 600; margin-bottom: .3rem; }
+  .optional { font-weight: normal; color: var(--vscode-descriptionForeground); }
   .hint { display: block; color: var(--vscode-descriptionForeground); font-size: .92em; margin-top: .3rem; }
-  input, select { box-sizing: border-box; width: 100%; padding: .4rem .5rem; font: inherit; color: var(--vscode-input-foreground);
+  input, select, textarea { box-sizing: border-box; width: 100%; padding: .4rem .5rem; font: inherit; color: var(--vscode-input-foreground);
           background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, transparent); border-radius: 2px; }
-  input:focus, select:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+  textarea { resize: vertical; }
+  input:focus, select:focus, textarea:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
   .note { padding: .5rem .7rem; margin: 0 0 1rem; border-left: 3px solid var(--vscode-textLink-foreground);
           background: var(--vscode-textBlockQuote-background); }
@@ -421,10 +423,13 @@ const FORM_CSS = `
 
 // ---- adding a key ----------------------------------------------------------------------------------------------
 
-// A form, on one screen, for a key: its name, the service, what it can do, when it expires, and its secret. It's
-// handed to the vessel's engine, `vessel key`, which writes it into vessel.json's keys and keeps the secret in
-// $VESSEL_DATA/keys/<id>. The secret goes on the engine's stdin, never on its command line, and isn't kept here.
+// A form, on one screen, for a key: its name, when it expires, its secret and, optionally, its account and a note. It's handed to the vessel's engine, `vessel key`, which writes it into vessel.json's keys and keeps the
+// secret in $VESSEL_DATA/keys/<id>. The secret goes on the engine's stdin, never on its command line, and isn't kept here.
 let keyForm = null;
+// The fields of a key the form fills in, besides its name and secret; `vessel key` takes each as a flag. The name says
+// what the key is for (`service` defaults to it) and the note what it can do, so the form leaves `service` and `grants`
+// out; an existing key keeps the ones it has.
+const KEY_FIELDS = ["expires", "account", "note"];
 
 function addKey(vessel, done) {
   if (keyForm) return keyForm.reveal();
@@ -435,14 +440,14 @@ function addKey(vessel, done) {
   // What's there already, so typing an existing key's name fills in its fields (and says its secret is replaced).
   const existing = {};
   for (const [id, k] of Object.entries(vessel.shape.keys)) {
-    existing[id] = { service: k.service || "", grants: k.grants || "", expires: k.expires || "" };
+    existing[id] = Object.fromEntries(KEY_FIELDS.map(f => [f, k[f] || ""]));
   }
   panel.webview.html = keyFormHtml(panel.webview, vessel.name, existing);
   panel.webview.onDidReceiveMessage(m => {
     if (m.type === "cancel") return panel.dispose();
     if (m.type !== "save") return;
     const args = [path.join(vessel.root, "engine", "vessel"), "key", m.id, vessel.root];
-    for (const flag of ["service", "grants", "expires"]) if (m[flag]) args.push(`--${flag}`, m[flag]);
+    for (const flag of KEY_FIELDS) if (m[flag]) args.push(`--${flag}`, m[flag]);
     const { spawn } = require("child_process");
     const run = spawn("python3", args, { cwd: vessel.root });
     let out = "";
@@ -481,15 +486,17 @@ stays on this machine only.</p>
     <span class="hint">Lowercase letters, digits, - or _. It's the key's id in <code>vessel.json</code>.</span></label>
   <p class="note" id="replacing" hidden>There's already a key with this name: saving replaces its secret, and updates
   the fields below.</p>
-  <label><span class="name">Service</span><input id="service" placeholder="Cloudflare"></label>
-  <label><span class="name">What it can do</span>
-    <input id="grants" placeholder="Read all resources, all accounts and zones"></label>
   <div class="row">
     <label><span class="name">Expires</span><input id="expires" placeholder="YYYY-MM-DD, or never"></label>
     <span></span>
   </div>
   <label><span class="name">Secret</span><input id="secret" type="password" required placeholder="Paste the token">
     <span class="hint">Kept in ${esc(name)}'s data folder on this machine, readable only by its user. Never in git.</span></label>
+  <label><span class="name">Account <span class="optional">(optional)</span></span>
+    <input id="account" placeholder="Which account it's for: a name, an id, or both">
+    <span class="hint">What a loop needs besides the secret to use it, such as an account id.</span></label>
+  <label><span class="name">Note <span class="optional">(optional)</span></span><textarea id="note" rows="3"
+    placeholder="What it can do, how it was made, how to roll it"></textarea></label>
   <div class="error" id="error" hidden></div>
   <div class="buttons"><button id="save" type="submit">Add key</button>
     <button class="secondary" type="button" id="cancel">Cancel</button></div>
@@ -497,13 +504,14 @@ stays on this machine only.</p>
 <script nonce="${nonce}">
   const vscode = acquireVsCodeApi();
   const existing = ${JSON.stringify(existing).replace(/</g, "\\u003c")};
+  const FIELDS = ${JSON.stringify(KEY_FIELDS)};
   const $ = id => document.getElementById(id);
   let shown = null;
   $("id").addEventListener("input", () => {
     const k = existing[$("id").value.trim()];
     $("replacing").hidden = !k;
     $("save").textContent = k ? "Replace secret" : "Add key";
-    if (k && shown !== $("id").value) { for (const f of ["service", "grants", "expires"]) $(f).value = k[f]; }
+    if (k && shown !== $("id").value) { for (const f of FIELDS) $(f).value = k[f]; }
     shown = k ? $("id").value : null;
   });
   $("cancel").addEventListener("click", () => vscode.postMessage({ type: "cancel" }));
@@ -511,8 +519,9 @@ stays on this machine only.</p>
     e.preventDefault();
     $("error").hidden = true;
     $("save").disabled = true;
-    vscode.postMessage({ type: "save", id: $("id").value.trim(), service: $("service").value.trim(),
-      grants: $("grants").value.trim(), expires: $("expires").value.trim(), secret: $("secret").value.trim() });
+    const m = { type: "save", id: $("id").value.trim(), secret: $("secret").value.trim() };
+    for (const f of FIELDS) m[f] = $(f).value.trim();
+    vscode.postMessage(m);
   });
   window.addEventListener("message", e => {
     if (e.data.type !== "error") return;
