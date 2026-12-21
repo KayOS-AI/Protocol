@@ -41,6 +41,11 @@ The shape alone is enough to rebuild a vessel; the shape and its engine make one
   vessel status [DIR] [--here]
       ON or OFF, each loop's last run, problems and drift. From an owner's machine it asks the server.
 
+  vessel run-now <loop> [DIR] [--here]
+      Run a loop now, without waiting for its trigger: the running engine starts it as if it were due (its log,
+      its last run, and an `every` loop's next run one interval from now). Says whether it started. From an
+      owner's machine it asks the server.
+
   Changes from elsewhere (a newer engine, someone's loop): there's no command for taking them. Spawn a fresh
   vessel from where they are (a seed of that vessel, or the toolkit, the hosted reference), and, to compare like
   with like, one from this vessel too; then bring over what you want, by hand, and commit it. A fresh vessel is
@@ -75,7 +80,7 @@ from .did import cmd_did
 from .mail import cmd_mail_in, cmd_mail_owners
 from .keys import cmd_key
 from .make import cmd_new, cmd_seed
-from .run import cmd_off, cmd_on, cmd_run, cmd_status
+from .run import cmd_off, cmd_on, cmd_run, cmd_run_now, cmd_status
 
 def cmd_check(a):
     root = find_root(a.dir)
@@ -135,6 +140,11 @@ def main():
     st.add_argument("dir", nargs="?", default=".")
     st.add_argument("--here", action="store_true")
     st.set_defaults(fn=cmd_status)
+    rn = sub.add_parser("run-now", help="(engine) run a loop now, without waiting for its trigger")
+    rn.add_argument("loop")
+    rn.add_argument("dir", nargs="?", default=".")
+    rn.add_argument("--here", action="store_true")
+    rn.set_defaults(fn=cmd_run_now)
     k = sub.add_parser("key", help="give the vessel a key: described in vessel.json, the secret only on this machine")
     k.add_argument("id", help="the key's name, e.g. cloudflare")
     k.add_argument("dir", nargs="?", default=".")

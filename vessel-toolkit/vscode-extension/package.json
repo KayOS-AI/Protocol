@@ -48,7 +48,8 @@
       { "command": "vessel.openSite", "title": "Vessel: Open Site", "icon": "$(link-external)" },
       { "command": "vessel.refresh", "title": "Vessel: Refresh", "icon": "$(refresh)" },
       { "command": "vessel.openUrl", "title": "Vessel: Open Output" },
-      { "command": "vessel.openFile", "title": "Open JSON", "icon": "$(json)" }
+      { "command": "vessel.openFile", "title": "Open JSON", "icon": "$(json)" },
+      { "command": "vessel.runLoopNow", "title": "Vessel: Run a Loop Now", "shortTitle": "Run Now", "icon": "$(play)" }
     ],
     "menus": {
       "commandPalette": [
@@ -57,7 +58,9 @@
       ],
       "view/item/context": [
         { "command": "vessel.openFile", "when": "view == vessel.shape && viewItem == output-link", "group": "inline" },
-        { "command": "vessel.addKey", "when": "view == vessel.shape && viewItem == group-keys", "group": "inline" }
+        { "command": "vessel.addKey", "when": "view == vessel.shape && viewItem == group-keys", "group": "inline" },
+        { "command": "vessel.runLoopNow", "when": "view == vessel.shape && viewItem == loop", "group": "inline" },
+        { "command": "vessel.runLoopNow", "when": "view == vessel.shape && viewItem == loop", "group": "1_run@1" }
       ],
       "view/title": [
         { "command": "vessel.openStatusPage", "when": "view == vessel.shape", "group": "navigation" },

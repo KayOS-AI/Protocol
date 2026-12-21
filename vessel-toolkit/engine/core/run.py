@@ -2,14 +2,20 @@
 import calendar
 import glob
 import html
+import http.client
 import http.server
 import json
+import mimetypes
 import os
+import re
 import signal
+import socket
+import stat
 import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from .common import DATA, ENGINE_FROM, HEARTBEAT_FRESH, PARTS, SHAPE, cron_next, cron_parse, data_dir, engine_version, published_dir, die, display_of, expand, find_root, is_on, lock, name_of, now_iso, seconds, server_of, state_dir, stored_paths, write_json
 from .shape import check, load_shape, located, ssh_drift
@@ -72,6 +78,17 @@ class Loop:
         self.keys = {}          # {key id: its secret's file}, for the keys this loop reads (set by the engine)
         self.why_not = self.plan()
 
+    def resume(self, last, now):
+        """Carry on from the loop's last start, as runs.json remembers it (epoch seconds, or None): an `every` loop
+        is next due one interval after it, not 10 seconds after the engine started, so restarting the engine
+        neither delays a loop nor runs it early. One that's overdue (the machine was off or asleep) runs once,
+        soon, not once for each run it missed."""
+        if not last or self.why_not:
+            return
+        self.last_start = last
+        if self.kind == "every":
+            self.next_due = max(now + 10, last + self.interval)
+
     def plan(self):
         """None if this engine can run the loop, otherwise why not (shown, not acted on)."""
         trig, run_ = self.spec.get("trigger"), self.spec.get("run")
@@ -125,14 +142,14 @@ class Loop:
             changed, self.watch = sig != self.watch, sig
             return changed
 
-    def start(self, now, env, logs):
+    def start(self, now, env, logs, why=None):
         run_ = self.spec["run"]
         cmd = [sys.executable, "-I", str(self.root / run_)] if run_.endswith(".py") else [str(self.root / run_)]
         path = logs / f"{self.lid}.log"
         if path.exists() and path.stat().st_size > LOG_MAX:
             path.write_bytes(path.read_bytes()[-LOG_MAX // 2:])
         self.log = open(path, "ab")
-        self.log.write(f"\n=== {now_iso(now)} start ({self.trigger_text()})\n".encode())
+        self.log.write(f"\n=== {now_iso(now)} start ({why or self.trigger_text()})\n".encode())
         self.log.flush()
         try:
             self.proc = subprocess.Popen(cmd, cwd=self.root, env=env, stdin=subprocess.DEVNULL,
@@ -176,6 +193,48 @@ class Loop:
                 "last-start": self.last_start and now_iso(self.last_start),
                 "last-end": self.last_end and now_iso(self.last_end), "last-exit": self.last_exit,
                 "next": self.next_due and self.kind in ("every", "cron") and now_iso(self.next_due) or None}
+
+
+# --- the vessel's web server: the status page, and whatever its loops put behind it ---------------------------------
+#
+# Like Caddy or nginx in front of a machine's sites, the status page's server serves each site it finds, by name:
+# /<name>/ is forwarded to the program listening on the Unix socket $VESSEL_SOCKETS/<name> (reverse_proxy), else
+# served from the files in $VESSEL_DATA/public/<name>/ (file_server), else it isn't there. A loop puts a site up by
+# starting a program on that socket, or writing those files; nothing is declared. Where an output is reached is the
+# output's `url`, for whoever reads the shape; how it gets there is this.
+
+SITE = re.compile(r"[a-z0-9][a-z0-9._-]*")
+HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers",
+       "transfer-encoding", "upgrade", "content-length"}
+
+
+class UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, path, timeout=120):
+        super().__init__("localhost", timeout=timeout)
+        self.unix_path = path
+
+    def connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(self.timeout)
+        s.connect(str(self.unix_path))
+        self.sock = s
+
+
+def sites(state, data):
+    """What the vessel's server serves besides the status page: {name: "program" or "files"}."""
+    found = {}
+    pub = data / "public"
+    for d in sorted(pub.iterdir()) if pub.is_dir() else []:
+        if d.is_dir() and SITE.fullmatch(d.name):
+            found[d.name] = "files"
+    socks = state / "sock"
+    for f in sorted(socks.iterdir()) if socks.is_dir() else []:
+        try:
+            if SITE.fullmatch(f.name) and stat.S_ISSOCK(f.stat().st_mode):
+                found[f.name] = "program"
+        except OSError:
+            continue
+    return found
 
 
 def claimed_data(shape):
@@ -228,7 +287,10 @@ class Engine:
         self.logs = self.state / "logs"
         for d in (self.state, self.data, self.logs):
             d.mkdir(parents=True, exist_ok=True)
-        self.env = {**os.environ, "VESSEL": self.name, "VESSEL_ROOT": str(root), "VESSEL_DATA": str(self.data)}
+        self.sockets = self.state / "sock"     # where loops' programs listen, to be served by name
+        self.sockets.mkdir(mode=0o700, exist_ok=True)
+        self.env = {**os.environ, "VESSEL": self.name, "VESSEL_ROOT": str(root), "VESSEL_DATA": str(self.data),
+                    "VESSEL_SOCKETS": str(self.sockets)}
         self.identity = {}
         self.engine_file = root / "engine" / "vessel"
         # The engine's own code: its entry point and core/. When either changes (a new engine committed or pushed),
@@ -244,7 +306,53 @@ class Engine:
         self.loops, self.drift, self.drift_at = {}, [], 0
         self.data_report, self.data_drift, self.data_at = {}, [], 0
         self.web = self.web_at = None
+        self.runs_file = self.state / "runs.json"
+        self.runs = self.read_runs()
         self.load()
+
+    def read_runs(self):
+        """{loop id: when it last started, epoch seconds}, kept in runs.json across restarts. With no runs.json yet,
+        what the last engine's engine.json reported, so the first engine that keeps runs.json doesn't start over."""
+        try:
+            return {lid: float(t) for lid, t in json.loads(self.runs_file.read_text()).items()
+                    if isinstance(t, (int, float))}
+        except (OSError, ValueError, AttributeError):
+            pass
+        try:
+            loops = json.loads((self.state / "engine.json").read_text()).get("loops") or {}
+            return {lid: float(calendar.timegm(time.strptime(r["last-start"], "%Y-%m-%dT%H:%M:%SZ")))
+                    for lid, r in loops.items() if isinstance(r, dict) and r.get("last-start")}
+        except (OSError, ValueError, AttributeError, TypeError):
+            return {}
+
+    def take_run_now(self, now):
+        """Start each loop someone asked to run now (`vessel run-now <loop>` leaves run-now/<loop> in the state
+        folder), as if it were due: its log, runs.json and schedule as for any run, an `every` loop's next run one
+        interval after this one. Answers in run-now/<loop>.answer: started, or why not."""
+        d = self.state / "run-now"
+        if not d.is_dir():
+            return
+        for f in sorted(d.iterdir()):
+            if not f.is_file() or f.suffix:
+                continue
+            lid = f.name
+            f.unlink(missing_ok=True)
+            l = self.loops.get(lid)
+            why = ("no such loop" if l is None else l.why_not or ("already running" if l.proc else None) or
+                   ("waiting for its keys: " + ", ".join(l.missing()) if l.missing() else None))
+            if not why:
+                l.start(now, self.env, self.logs, why="run now")
+                self.remember_run(lid, now)
+            print(f"engine: run {lid} now: " + (f"not started, {why}" if why else "started"), flush=True)
+            write_json(d / f"{lid}.answer", {"loop": lid, "at": now_iso(now), "started": not why, "why": why})
+
+    def remember_run(self, lid, when):
+        """Note a loop's start in runs.json (written whole, then moved into place, so it's never half-written)."""
+        self.runs = {k: v for k, v in self.runs.items() if k in self.loops}
+        self.runs[lid] = when
+        tmp = self.runs_file.with_suffix(".json.tmp")
+        write_json(tmp, self.runs)
+        tmp.replace(self.runs_file)
 
     def load(self):
         self.signature = tree_signature(self.root)
@@ -265,6 +373,7 @@ class Engine:
                 if old:
                     old.stop()
                 new[lid] = Loop(lid, spec, self.root)
+                new[lid].resume(self.runs.get(lid), time.time())
         for gone in self.loops.values():
             gone.stop()
         self.loops = new
@@ -300,7 +409,70 @@ class Engine:
         engine = self
 
         class Page(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
+            def reply(self, code, data, kind="text/plain; charset=utf-8", extra=()):
+                self.send_response(code)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(data)))
+                for k, v in extra:
+                    self.send_header(k, v)
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(data)
+
+            def files(self, name, rest):
+                base = (engine.data / "public" / name).resolve()
+                f = (base / urllib.parse.unquote(rest.lstrip("/"))).resolve()
+                if f != base and base not in f.parents:
+                    return self.reply(404, b"not found")
+                if f.is_dir():
+                    f = f / "index.html"
+                if not f.is_file():
+                    return self.reply(404, b"not found")
+                kind = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+                if kind.startswith("text/") or kind in ("application/javascript", "application/json"):
+                    kind += "; charset=utf-8"
+                self.reply(200, f.read_bytes(), kind, [("Cache-Control", "no-cache")])
+
+            def program(self, name, rest):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n) if n else None
+                headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
+                headers["X-Forwarded-Prefix"] = f"/{name}"
+                conn = UnixHTTPConnection(engine.sockets / name)
+                try:
+                    conn.request(self.command, rest, body=body, headers=headers)
+                    r = conn.getresponse()
+                except OSError:
+                    return self.reply(502, f"{name}: its program isn't answering on its socket "
+                                           f"({engine.sockets / name}).\n".encode())
+                try:
+                    self.send_response(r.status, r.reason)
+                    for k, v in r.getheaders():
+                        if k.lower() not in HOP:
+                            self.send_header(k, v)
+                    self.end_headers()      # HTTP/1.0: the end of the body is the end of the connection
+                    while self.command != "HEAD" and (chunk := r.read(65536)):
+                        self.wfile.write(chunk)
+                finally:
+                    conn.close()
+
+            def any_method(self):
+                u = urllib.parse.urlsplit(self.path)
+                name, slash, rest = u.path[1:].partition("/")
+                kind = sites(engine.state, engine.data).get(name) if SITE.fullmatch(name) else None
+                if kind and not slash:
+                    return self.reply(308, b"", extra=[("Location", f"/{name}/" + (f"?{u.query}" if u.query else ""))])
+                if kind == "program":
+                    return self.program(name, "/" + self.path[len(name) + 2:])
+                if kind == "files":
+                    return self.files(name, rest) if self.command in ("GET", "HEAD") else self.reply(405, b"")
+                if self.command in ("GET", "HEAD"):
+                    return self.status_page()
+                self.reply(405, b"")
+
+            do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = any_method
+
+            def status_page(self):
                 if self.path.split("?")[0] == "/heartbeat.json":
                     f = engine.state / "heartbeat.json"
                     data, kind, code = (f.read_bytes(), "application/json", 200) if f.is_file() else \
@@ -363,6 +535,7 @@ class Engine:
         write_json(tmp, {"vessel": self.name, "did": self.identity.get("did"), "engine": ENGINE_FROM, "on": on, "pid": os.getpid(), "since": now_iso(self.started),
                          "heartbeat": now_iso(now), "commit": self.commit,
                          "loops": {lid: l.report() for lid, l in self.loops.items()},
+                         "sites": sites(self.state, self.data),
                          "keys": {kid: "ready" if f.is_file() and f.stat().st_size else "no secret here yet"
                                   for kid, f in self.secrets.items()},
                          "data": self.data_report, "problems": self.problems,
@@ -398,6 +571,8 @@ class Engine:
                 l.reap(now)
                 if l.due(now):
                     l.start(now, self.env, self.logs)
+                    self.remember_run(l.lid, now)
+            self.take_run_now(now)
             if now - written >= WRITE_EVERY:
                 self.write()
                 written = now
@@ -415,29 +590,21 @@ STATUS_PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__VESSEL__</title>
 <style>
-  :root { --on: #4ade80; --off: #8f8a8a; }
-  body { font: 16px/1.5 system-ui, sans-serif; margin: 0; min-height: 100vh; display: grid; place-items: center;
-         background: #101312; color: #e8efe9; transition: background .6s; }
-  body.off { background: #141212; }
-  main { text-align: center; padding: 2rem; }
-  h1 { font-size: 1.25rem; font-weight: 500; margin: 0 0 1rem; }
-  .state { font-size: 4rem; font-weight: 700; letter-spacing: .05em; color: var(--on); transition: color .4s; }
-  .off .state { color: var(--off); }
-  .dot { display: inline-block; width: .6em; height: .6em; border-radius: 50%; background: currentColor;
-         vertical-align: .08em; margin-right: .3em; box-shadow: 0 0 .5em currentColor; }
-  .off .dot { background: transparent; border: .08em solid currentColor; box-shadow: none; box-sizing: border-box; }
-  .dot.beat { animation: beat .7s ease-out; }
-  @keyframes beat { 0% { transform: scale(1.45); box-shadow: 0 0 1.4em currentColor; } 100% { transform: scale(1); } }
-  p { color: #9fb0a5; margin: .25rem 0; font-size: .9rem; font-variant-numeric: tabular-nums; }
-  .small { font-size: .75rem; opacity: .7; margin-top: 1rem; }
+  body { font: 16px/1.6 system-ui, sans-serif; margin: 0; background: #0e1110; color: #e8efe9; }
+  header { text-align: center; padding: 2rem 1rem; }
+  .state { font-weight: 700; color: #4ade80; }
+  body.off .state { color: #8f8a8a; }
+  .dot { display: inline-block; width: .5em; height: .5em; border-radius: 50%; background: currentColor; margin-right: .3em; }
+  @keyframes pulse { 0%,100% { opacity:1 } 50% { opacity:.5 } }
+  .beat { animation: pulse .4s ease }
 </style></head>
-<body><main>
+<body><header>
   <h1>__VESSEL__</h1>
-  <div class="state"><span class="dot" id="dot"></span><span id="word">ON</span></div>
-  <p id="line1">&nbsp;</p>
-  <p id="line2">&nbsp;</p>
-  <p class="small" id="engine">&nbsp;</p>
-</main>
+  <div><span class="dot" id="dot"></span><span class="state" id="word">ON</span></div>
+  <p id="line1"></p>
+  <p id="line2"></p>
+  <p id="engine" style="font-size:.75rem;opacity:.6"></p>
+</header>
 <script>
 // Follows the vessel's heartbeat (/heartbeat.json), a file the engine rewrites every few seconds: ON while it's
 // fresh, OFF once it's older than __FRESH__s (or can't be read).
@@ -474,7 +641,7 @@ poll(); setInterval(poll, 1000); setInterval(draw, 100); draw();
 """
 
 
-def status_html(p):
+def status_html(p, data_dir=None):
     return (STATUS_PAGE.replace("__VESSEL__", html.escape(p["vessel"])).replace("__FRESH__", str(HEARTBEAT_FRESH))
             .replace("__INITIAL__", json.dumps(p).replace("</", "<\\/")))
 
@@ -572,6 +739,14 @@ def show_status(root):
         if l.get("next") and on:
             line += f" · next {l['next']}"
         print(line)
+    try:
+        outputs = json.loads((root / SHAPE).read_text()).get("outputs") or {}
+    except (OSError, json.JSONDecodeError, AttributeError):
+        outputs = {}
+    at = next((o["serve"] for o in outputs.values() if isinstance(o, dict) and isinstance(o.get("serve"), str)), None)
+    for name, kind in (e.get("sites") or {}).items():
+        print(f"  ⇄ /{name}/: {'a program, on its socket' if kind == 'program' else 'files, in $VESSEL_DATA/public/' + name}"
+              + (f" · http://{at}/{name}/" if at else ""))
     for path, d in (e.get("data") or {}).items():
         size = f"{d['files']} file{'s' if d['files'] != 1 else ''}, {human_size(d['bytes'])}"
         print(f"  ▪ {path} ({d['by']}): " + (f"{size}, last changed {d['changed']}" if d["changed"] else "empty"))
@@ -579,6 +754,42 @@ def show_status(root):
         print(f"  ✗ {p}")
     for d in e["drift"]:
         print(f"  ✗ drift: {d}")
+
+
+def cmd_run_now(a):
+    """Ask the running engine to run a loop now, and say whether it started."""
+    root = find_root(a.dir)
+    identity = json.loads((root / SHAPE).read_text())
+    if not a.here:   # from an owner's machine: ask the machine the vessel lives on
+        server = server_of(identity, name_of(root))
+        if server:
+            host, path = server
+            sys.exit(subprocess.run(["ssh", host, f"cd {path} && python3 engine/vessel run-now {a.loop} --here"]).returncode)
+    loops = identity.get("loops") or {}
+    if a.loop not in loops:
+        die(f"no loop {a.loop!r} in vessel.json" + (f" (its loops: {', '.join(loops)})" if loops else " (it has no loops)"))
+    name = name_of(root)
+    if not is_on(name):
+        die(f"the vessel is OFF here, so nothing can run {a.loop}: `python3 engine/vessel on` turns it on")
+    d = state_dir(name) / "run-now"
+    d.mkdir(parents=True, exist_ok=True)
+    answer = d / f"{a.loop}.answer"
+    answer.unlink(missing_ok=True)
+    (d / a.loop).write_text(now_iso() + "\n")
+    for _ in range(100):   # the engine looks every second; give it ten
+        time.sleep(0.1)
+        if answer.is_file():
+            try:
+                r = json.loads(answer.read_text())
+            except ValueError:
+                continue   # still being written
+            answer.unlink(missing_ok=True)
+            if r.get("started"):
+                print(f"{a.loop}: started (its log: {state_dir(name) / 'logs' / (a.loop + '.log')})")
+                return
+            die(f"{a.loop}: not started, {r.get('why')}")
+    (d / a.loop).unlink(missing_ok=True)
+    die(f"{a.loop}: the engine didn't answer within 10 seconds (is it stuck? `python3 engine/vessel status`)")
 
 
 def cmd_status(a):

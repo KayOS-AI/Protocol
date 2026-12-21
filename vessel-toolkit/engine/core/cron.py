@@ -26,8 +26,12 @@ def cron_line(root, lid, loop):
     schedule = cron_schedule(loop.get("trigger"))
     log = state_dir(name_of(root)) / "logs" / f"{lid}.log"
     path = shlex.quote(os.environ.get("PATH") or "/usr/bin:/bin")
-    return (f"{schedule} cd {shlex.quote(str(root))} && PATH={path} {loop['run']} >>{shlex.quote(str(log))} 2>&1"
-            f"  {cron_mark(root, lid)}")
+    # cron reads % as a newline (the rest of the line becomes the command's stdin), and the log's path has one
+    # wherever the vessel's name does (a DID's : is %3A): each is written \%. The mark stays as it is, the way
+    # ours_in_cron finds it; a % there only cuts the shell comment short.
+    command = f"cd {shlex.quote(str(root))} && PATH={path} {loop['run']} >>{shlex.quote(str(log))} 2>&1"
+    command = command.replace("%", "\\%")
+    return f"{schedule} {command}  {cron_mark(root, lid)}"
 
 
 CRONTAB_WAIT = 10            # seconds to wait for `crontab`: on a Mac it can wait on a permission prompt forever
