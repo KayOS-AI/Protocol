@@ -33,6 +33,7 @@ WRITE_EVERY = 5              # seconds between engine.json writes
 DRIFT_EVERY = 3600           # seconds between SSH drift checks
 DATA_EVERY = 60              # seconds between looks at what's in $VESSEL_DATA
 LOG_MAX = 1_000_000          # bytes per loop log before it's cut in half
+WAKE_EVERY = 5               # seconds between looks at whether the machine is fully awake
 HOOK = """#!/bin/sh
 # Installed by `engine/vessel on`. After each push: is the shape sound, and is the engine ON? (The engine itself
 # notices the new files within a few seconds and picks them up.) Its output shows in the pusher's terminal.
@@ -66,6 +67,22 @@ def paths_signature(paths):
         except FileNotFoundError:
             sig.append((p, None, None))
     return tuple(sig)
+
+
+def background_wake():
+    """Is this a Mac in a background wake? Asleep, a Mac wakes by itself every few minutes, for 20-30 seconds,
+    without its display (Power Nap, "dark wake"), then sleeps again: a loop started then is frozen mid-run. macOS
+    says which it is in the system's capabilities: `CPU Graphics Audio Network` awake, `CPU Network` in a
+    background wake. Awake includes a Mac plugged in with its screen off, and one in use with its lid closed.
+    False anywhere else, or if it can't tell."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        out = subprocess.run(["pmset", "-g", "systemstate"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    m = re.search(r"Capabilities are:(.*)", out)
+    return bool(m) and "Graphics" not in m.group(1).split()
 
 
 class Loop:
@@ -551,6 +568,7 @@ class Engine:
         print(f"engine: {display_of(self.identity, self.root)} is ON (pid {os.getpid()}; logs in {self.logs})",
               flush=True)
         written = 0
+        held, wake_at = False, 0
         while not stopping:
             now = self.beat = time.time()
             if not (self.root / SHAPE).is_file():
@@ -567,9 +585,14 @@ class Engine:
                     return "restart"
                 self.load()
                 print(f"engine: picked up the shape at {self.commit}", flush=True)
+            if now - wake_at >= WAKE_EVERY:
+                was, held, wake_at = held, background_wake(), now
+                if held != was:
+                    print("engine: the Mac is in a background wake: due loops wait until it's awake" if held
+                          else "engine: the Mac is awake: due loops run", flush=True)
             for l in self.loops.values():
                 l.reap(now)
-                if l.due(now):
+                if not held and l.due(now):
                     l.start(now, self.env, self.logs)
                     self.remember_run(l.lid, now)
             self.take_run_now(now)
