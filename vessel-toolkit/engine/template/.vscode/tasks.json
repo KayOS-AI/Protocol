@@ -15,6 +15,15 @@
         "fileLocation": ["relative", "${workspaceFolder}"],
         "pattern": { "regexp": "^✗ (\\S+): (.*)$", "kind": "file", "file": 1, "message": 2 }
       }
+    },
+    {
+      "label": "Open Vessel data folder",
+      "detail": "Reveal the vessel's data folder ($VESSEL_DATA: its keys' secrets, its data) in Finder. Never in git.",
+      "type": "shell",
+      "command": "d=\"$(python3 -I -c \"import sys; from pathlib import Path; sys.path.insert(0, 'engine'); from core.common import data_dir, name_of; print(data_dir(name_of(Path.cwd())))\")\" && { open \"$d\" 2>/dev/null || xdg-open \"$d\"; }",
+      "options": {"cwd": "${workspaceFolder}"},
+      "presentation": {"reveal": "never", "panel": "shared"},
+      "problemMatcher": []
     }
   ]
 }
